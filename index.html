@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rastreador GPS</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --bad:#dc2626; --border:#e5e7eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111318; --card:#1b1e25; --text:#eef0f3; --muted:#9aa1ad; --border:#2c313b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); background:var(--card); }
+  header h1 { font-size:18px; margin:0; }
+  nav button { margin-left:6px; }
+  main { padding:16px; max-width:900px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
+  label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
+  input, select { width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; }
+  button { padding:10px 16px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:15px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.danger { background:var(--bad); color:#fff; border-color:var(--bad); }
+  button.big { width:100%; padding:16px; font-size:18px; margin-top:12px; }
+  .hidden { display:none !important; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .stat { font-size:14px; color:var(--muted); margin-top:8px; line-height:1.6; }
+  .stat b { color:var(--text); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; }
+  .dot.on { background:var(--ok); animation: pulse 1.5s infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  #map { height:60vh; min-height:320px; border-radius:12px; border:1px solid var(--border); }
+  .hint { font-size:13px; color:var(--muted); }
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>📍 Rastreador GPS</h1>
+  <nav>
+    <button id="navTrack">Enviar</button>
+    <button id="navMap">Mapa</button>
+    <button id="navSetup">⚙️</button>
+  </nav>
+</header>
+
+<main>
+  <!-- CONFIGURACIÓN -->
+  <section id="setup" class="hidden">
+    <div class="card">
+      <h2 style="margin-top:0">Configuración</h2>
+      <p class="hint">Usa la misma configuración en el celular que rastreas y en el dispositivo donde verás el mapa.</p>
+      <label for="dbUrl">URL de Firebase Realtime Database</label>
+      <input id="dbUrl" placeholder="https://mi-proyecto-default-rtdb.firebaseio.com">
+      <label for="secretKey">Clave secreta del dispositivo (larga y difícil de adivinar)</label>
+      <div class="row">
+        <input id="secretKey" style="flex:1" placeholder="ej. a8f3k2...">
+        <button id="genKey" type="button">Generar</button>
+      </div>
+      <label for="interval">Enviar ubicación cada</label>
+      <select id="interval">
+        <option value="10">10 segundos</option>
+        <option value="30" selected>30 segundos</option>
+        <option value="60">1 minuto</option>
+        <option value="300">5 minutos</option>
+      </select>
+      <button class="primary big" id="saveSetup">Guardar</button>
+      <p id="setupMsg" class="stat"></p>
+    </div>
+  </section>
+
+  <!-- MODO RASTREO (en el celular) -->
+  <section id="track" class="hidden">
+    <div class="card">
+      <h2 style="margin-top:0"><span id="trackDot" class="dot"></span>Enviar ubicación</h2>
+      <p class="hint">Abre esta pantalla en el celular que quieres rastrear. Mantén la página abierta: el navegador detiene el GPS si la cierras o cambias de app.</p>
+      <button class="primary big" id="startBtn">▶ Iniciar rastreo</button>
+      <button class="danger big hidden" id="stopBtn">■ Detener</button>
+      <div class="stat" id="trackStats">Sin datos todavía.</div>
+    </div>
+  </section>
+
+  <!-- MODO MAPA (en cualquier dispositivo) -->
+  <section id="viewer" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="stat" id="lastInfo" style="margin:0">Cargando…</div>
+        <div class="row">
+          <select id="range" style="width:auto">
+            <option value="3600000">Última hora</option>
+            <option value="86400000" selected>Últimas 24 h</option>
+            <option value="604800000">Últimos 7 días</option>
+          </select>
+          <button id="refreshBtn">↻</button>
+        </div>
+      </div>
+    </div>
+    <div id="map"></div>
+    <p class="hint">El mapa se actualiza solo cada 15 segundos.</p>
+    <div class="card">
+      <button class="danger" id="clearBtn">Borrar historial</button>
+      <span id="clearMsg" class="stat"></span>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+// ---------- Configuración guardada ----------
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+const cfg = () => ({
+  db: store.get("gps_db", "").replace(/\/+$/, ""),
+  key: store.get("gps_key", ""),
+  interval: Number(store.get("gps_interval", "30"))
+});
+const $ = id => document.getElementById(id);
+const base = () => `${cfg().db}/track/${encodeURIComponent(cfg().key)}`;
+
+// ---------- Navegación ----------
+function show(view) {
+  ["setup", "track", "viewer"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  if (view === "viewer") startViewer(); else stopViewer();
+}
+$("navSetup").onclick = () => show("setup");
+$("navTrack").onclick = () => cfg().db ? show("track") : show("setup");
+$("navMap").onclick = () => cfg().db ? show("viewer") : show("setup");
+
+// ---------- Pantalla de configuración ----------
+$("dbUrl").value = cfg().db;
+$("secretKey").value = cfg().key;
+$("interval").value = String(cfg().interval);
+$("genKey").onclick = () => {
+  const a = new Uint8Array(16); crypto.getRandomValues(a);
+  $("secretKey").value = Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
+};
+$("saveSetup").onclick = async () => {
+  const db = $("dbUrl").value.trim(), key = $("secretKey").value.trim();
+  if (!/^https:\/\//.test(db)) return $("setupMsg").textContent = "La URL debe empezar con https://";
+  if (key.length < 16) return $("setupMsg").textContent = "La clave debe tener al menos 16 caracteres.";
+  store.set("gps_db", db); store.set("gps_key", key); store.set("gps_interval", $("interval").value);
+  $("setupMsg").textContent = "Probando conexión…";
+  try {
+    const r = await fetch(`${base()}/ping.json`, { method: "PUT", body: JSON.stringify(Date.now()) });
+    $("setupMsg").textContent = r.ok ? "✅ Guardado y conectado." : `⚠️ Firebase respondió ${r.status}. Revisa la URL y las reglas.`;
+  } catch { $("setupMsg").textContent = "⚠️ No se pudo conectar. Revisa la URL."; }
+};
+
+// ---------- Modo rastreo ----------
+let watchId = null, lastSent = 0, lastPos = null, wakeLock = null, sentCount = 0, timer = null;
+
+async function sendPosition(p) {
+  const point = {
+    lat: p.coords.latitude, lng: p.coords.longitude,
+    acc: Math.round(p.coords.accuracy), spd: p.coords.speed, t: Date.now()
+  };
+  let bat = null;
+  try { if (navigator.getBattery) { const b = await navigator.getBattery(); bat = Math.round(b.level * 100); } } catch {}
+  if (bat !== null) point.bat = bat;
+  try {
+    await Promise.all([
+      fetch(`${base()}/last.json`, { method: "PUT", body: JSON.stringify(point) }),
+      fetch(`${base()}/history.json`, { method: "POST", body: JSON.stringify(point) })
+    ]);
+    sentCount++; lastSent = Date.now();
+    renderTrackStats(point, "Enviado");
+  } catch { renderTrackStats(point, "Sin conexión, se reintentará"); }
+}
+
+function renderTrackStats(pt, state) {
+  $("trackStats").innerHTML = "";
+  const lines = [
+    ["Estado", state],
+    ["Latitud / Longitud", `${pt.lat.toFixed(6)}, ${pt.lng.toFixed(6)}`],
+    ["Precisión", `±${pt.acc} m`],
+    ["Envíos", String(sentCount)],
+    ["Último envío", new Date(pt.t).toLocaleTimeString()]
+  ];
+  if (pt.bat != null) lines.push(["Batería", `${pt.bat}%`]);
+  lines.forEach(([k, v]) => {
+    const div = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = k + ": ";
+    div.append(b, document.createTextNode(v));
+    $("trackStats").append(div);
+  });
+}
+
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (watchId !== null && document.visibilityState === "visible") keepAwake(); });
+
+$("startBtn").onclick = () => {
+  if (!("geolocation" in navigator)) return $("trackStats").textContent = "Este navegador no tiene GPS disponible.";
+  if (location.protocol !== "https:" && location.hostname !== "localhost")
+    return $("trackStats").textContent = "El GPS solo funciona si la página se abre por https://";
+  $("trackStats").textContent = "Esperando señal GPS… (acepta el permiso de ubicación)";
+  watchId = navigator.geolocation.watchPosition(
+    p => {
+      lastPos = p;
+      if (Date.now() - lastSent >= cfg().interval * 1000) sendPosition(p);
+    },
+    err => { $("trackStats").textContent = "Error de GPS: " + err.message; },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 }
+  );
+  // Envía también aunque el celular no se mueva
+  timer = setInterval(() => { if (lastPos && Date.now() - lastSent >= cfg().interval * 1000) sendPosition(lastPos); }, 5000);
+  keepAwake();
+  $("startBtn").classList.add("hidden"); $("stopBtn").classList.remove("hidden");
+  $("trackDot").classList.add("on");
+};
+$("stopBtn").onclick = () => {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  clearInterval(timer); watchId = null;
+  try { wakeLock && wakeLock.release(); } catch {}
+  $("startBtn").classList.remove("hidden"); $("stopBtn").classList.add("hidden");
+  $("trackDot").classList.remove("on");
+};
+
+// ---------- Modo mapa ----------
+let map, marker, circle, line, viewerTimer = null, firstFit = true;
+
+function initMap() {
+  if (map) return;
+  map = L.map("map").setView([4.6, -74.08], 5);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "© OpenStreetMap"
+  }).addTo(map);
+  line = L.polyline([], { color: "#2563eb", weight: 4, opacity: .7 }).addTo(map);
+}
+
+async function loadData() {
+  try {
+    const since = Date.now() - Number($("range").value);
+    const [lastR, histR] = await Promise.all([
+      fetch(`${base()}/last.json`),
+      fetch(`${base()}/history.json?orderBy="t"&startAt=${since}`)
+    ]);
+    const last = await lastR.json();
+    const hist = histR.ok ? await histR.json() : null;
+    if (!last || typeof last.lat !== "number") { $("lastInfo").textContent = "Aún no hay ubicaciones. Inicia el rastreo en el celular."; return; }
+
+    const ll = [last.lat, last.lng];
+    if (!marker) { marker = L.marker(ll).addTo(map); circle = L.circle(ll, { radius: last.acc, weight: 1 }).addTo(map); }
+    marker.setLatLng(ll); circle.setLatLng(ll); circle.setRadius(last.acc || 0);
+
+    const pts = hist ? Object.values(hist).filter(p => typeof p.lat === "number").sort((a, b) => a.t - b.t).map(p => [p.lat, p.lng]) : [];
+    line.setLatLngs(pts);
+    if (firstFit) { pts.length > 1 ? map.fitBounds(line.getBounds(), { padding: [30, 30] }) : map.setView(ll, 16); firstFit = false; }
+
+    const mins = Math.round((Date.now() - last.t) / 60000);
+    const ago = mins < 1 ? "hace menos de 1 min" : mins < 60 ? `hace ${mins} min` : `hace ${Math.round(mins / 60)} h`;
+    $("lastInfo").innerHTML = "";
+    const b = document.createElement("b"); b.textContent = "Última ubicación: ";
+    const gm = document.createElement("a");
+    gm.href = `https://www.google.com/maps?q=${last.lat},${last.lng}`; gm.target = "_blank"; gm.rel = "noopener"; gm.textContent = "abrir en Google Maps";
+    $("lastInfo").append(b, document.createTextNode(`${ago} · ±${last.acc} m${last.bat != null ? ` · batería ${last.bat}%` : ""} · `), gm);
+  } catch {
+    $("lastInfo").textContent = "No se pudieron cargar los datos. Revisa la configuración.";
+  }
+}
+
+function startViewer() {
+  initMap(); setTimeout(() => map.invalidateSize(), 50);
+  firstFit = true; loadData();
+  clearInterval(viewerTimer); viewerTimer = setInterval(loadData, 15000);
+}
+function stopViewer() { clearInterval(viewerTimer); }
+$("refreshBtn").onclick = () => { firstFit = true; loadData(); };
+$("range").onchange = () => { firstFit = true; loadData(); };
+
+let clearArmed = false;
+$("clearBtn").onclick = async () => {
+  if (!clearArmed) { clearArmed = true; $("clearMsg").textContent = " Pulsa otra vez para confirmar."; setTimeout(() => { clearArmed = false; $("clearMsg").textContent = ""; }, 4000); return; }
+  clearArmed = false;
+  await fetch(`${base()}/history.json`, { method: "DELETE" });
+  $("clearMsg").textContent = " Historial borrado."; line.setLatLngs([]);
+};
+
+// ---------- Inicio ----------
+show(cfg().db && cfg().key ? "viewer" : "setup");
+</script>
+</body>
+</html>
