@@ -74,6 +74,9 @@
   .results button { display:block; width:100%; text-align:left; margin-top:6px; font-size:13px; }
   #replayInfo { font-size:13px; margin-top:6px; min-height:2.4em; }
   input[type=range] { padding:0; }
+  .checkRow { display:flex; align-items:center; gap:8px; margin:10px 0 0; font-size:14px; color:var(--text); cursor:pointer; }
+  .checkRow input { width:auto; }
+  a.btn { display:inline-block; padding:5px 10px; font-size:13px; border:1px solid var(--border); border-radius:8px; color:inherit; text-decoration:none; background:var(--card); }
   .mapHint { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 14px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); }
 </style>
 <section id="viewer" class="hidden">
@@ -95,6 +98,7 @@
         </select>
         <button class="small" id="notifyBtn" title="Avisarme si un dispositivo pierde señal o llega al destino">🔔</button>
       </div>
+      <label class="checkRow"><input type="checkbox" id="snapChk"> Ajustar el recorrido a la carretera</label>
     </div>
 
     <div class="card">
@@ -407,7 +411,7 @@ async function loadAll(full) {
   try { dest = await fb("destination.json"); } catch {}
 
   await Promise.all(ids.map(async id => {
-    const d = devices[id] || (devices[id] = { id, color: colorFor(id), keys: new Set(), pts: [], maxT: 0 });
+    const d = devices[id] || (devices[id] = { id, color: colorFor(id), keys: new Set(), pts: [], clean: [], maxT: 0 });
     if (full) { d.keys.clear(); d.pts = []; d.maxT = 0; }
     try {
       const startKey = timeKey(d.maxT ? Math.max(d.maxT, since) : since);
@@ -421,16 +425,85 @@ async function loadAll(full) {
         d.keys.add(k); d.pts.push(p); if (p.t > d.maxT) d.maxT = p.t;
       }
       d.pts = d.pts.filter(p => p.t >= since).sort((a, b) => a.t - b.t);
+      d.clean = cleanPoints(d.pts);
     } catch {}
   }));
 
   if (!selected || !devices[selected]) selected = Object.keys(devices).find(id => devices[id].last) || null;
   drawAll();
+  snapAll();
   checkAlerts();
   updateEtas();
   renderDevices();
   renderDest();
   syncReplay();
+}
+
+// ---------- Limpieza del recorrido ----------
+// Quita puntos imprecisos, saltos imposibles y "picos" de ida y vuelta típicos del GPS.
+function cleanPoints(pts) {
+  const out = [];
+  for (const p of pts) {
+    if (p.acc != null && p.acc > 75) continue;
+    const prev = out[out.length - 1];
+    if (prev) {
+      const d = haversine(prev, p), dt = Math.max(1, (p.t - prev.t) / 1000);
+      if (d / dt > 50) continue;            // más de 180 km/h: salto falso
+      if (d < 15 && p.t - prev.t < 600000) continue; // quieto: no repetir el mismo punto
+    }
+    out.push(p);
+  }
+  // picos: A → B → C donde B se aleja y vuelve casi al mismo sitio
+  for (let i = 1; i < out.length - 1; i++) {
+    const a = out[i - 1], b = out[i], c = out[i + 1];
+    const ab = haversine(a, b), bc = haversine(b, c), ac = haversine(a, c);
+    if (ab > 120 && bc > 120 && ab + bc > 2.5 * ac + 100) { out.splice(i, 1); i--; }
+  }
+  return out;
+}
+
+// ---------- Ajustar a la carretera (OSRM map matching) ----------
+let snapOn = store.get("gps_snap", "1") === "1", snapping = false;
+$("snapChk").checked = snapOn;
+$("snapChk").onchange = () => { snapOn = $("snapChk").checked; store.set("gps_snap", snapOn ? "1" : "0"); drawAll(); snapAll(); };
+const snapCache = new Map();
+async function snapAll() {
+  if (!snapOn || snapping) return;
+  snapping = true;
+  try { for (const d of Object.values(devices)) await snapDevice(d); } finally { snapping = false; }
+}
+async function snapDevice(d) {
+  const pts = d.clean || [];
+  if (pts.length < 2) { d.snapped = null; return; }
+  const CH = 80, parts = [];
+  for (let i = 0; i < pts.length - 1; i += CH - 1) {
+    const chunk = pts.slice(i, i + CH);
+    if (chunk.length < 2) break;
+    const key = `${d.id}|${chunk[0].t}|${chunk[chunk.length - 1].t}|${chunk.length}`;
+    let res = snapCache.get(key);
+    if (!res) {
+      res = chunk.map(p => [p.lat, p.lng]);
+      try {
+        const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
+        const rad = chunk.map(p => Math.min(50, Math.max(15, p.acc || 25))).join(";");
+        const ts = chunk.map(p => Math.round(p.t / 1000)).join(";");
+        const r = await fetch(`https://router.project-osrm.org/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=split&tidy=true&radiuses=${rad}&timestamps=${ts}`);
+        const j = await r.json();
+        if (j.code === "Ok" && j.matchings && j.matchings.length) {
+          const conf = j.matchings.reduce((s, m) => s + (m.confidence || 0), 0) / j.matchings.length;
+          if (conf > 0.2) res = j.matchings.flatMap(m => m.geometry.coordinates.map(([x, y]) => [y, x]));
+        }
+        snapCache.set(key, res);
+      } catch { /* sin conexión con el servicio: se usa el recorrido sin ajustar */ }
+      await new Promise(r => setTimeout(r, 300));
+    }
+    parts.push(...res);
+  }
+  // une el final ajustado con la última posición real
+  const lastP = pts[pts.length - 1];
+  parts.push([lastP.lat, lastP.lng]);
+  d.snapped = parts;
+  if (snapOn && d.line) d.line.setLatLngs(parts);
 }
 
 function removeDeviceLayers(id) {
@@ -442,7 +515,7 @@ function removeDeviceLayers(id) {
 function drawAll() {
   const bounds = [];
   for (const d of Object.values(devices)) {
-    const latlngs = d.pts.map(p => [p.lat, p.lng]);
+    const latlngs = (snapOn && d.snapped) || d.clean.map(p => [p.lat, p.lng]);
     if (!d.line) d.line = L.polyline([], { color: d.color, weight: 4, opacity: .75 }).addTo(map);
     d.line.setLatLngs(latlngs);
     if (d.last) {
@@ -502,12 +575,12 @@ function renderDevices() {
       else if (d.eta) eta.textContent = `🏁 Faltan ${km(d.eta.dist)} · llegada aprox. ${hhmm(Date.now() + d.eta.dur * 1000)}${d.eta.approx ? " (estimado en línea recta)" : ""}`;
       else eta.textContent = "🏁 Calculando llegada…";
     }
-    const gm = el("a", { href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
+    const gm = el("a", { class: "btn", href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
     const followBtn = el("button", { class: "small", textContent: follow ? "📌 Siguiendo" : "📌 Seguir", onclick: e => { e.stopPropagation(); follow = !follow; if (follow && L0) map.setView([L0.lat, L0.lng], Math.max(map.getZoom(), 14)); renderDevices(); } });
     const zoomBtn = el("button", { class: "small", textContent: "🔍 Ver", onclick: e => { e.stopPropagation(); if (L0) map.setView([L0.lat, L0.lng], 15); } });
     const clearBtn = confirmBtn("Borrar recorrido", async () => { await fetch(`${base()}/devices/${enc(id)}/history.json`, { method: "DELETE" }); toast("Recorrido borrado"); loadAll(true); });
     const delBtn = confirmBtn("Eliminar", async () => { await fetch(`${base()}/devices/${enc(id)}.json`, { method: "DELETE" }); removeDeviceLayers(id); toast("Dispositivo eliminado"); loadAll(true); });
-    const actions = el("div", { class: "actions" }, zoomBtn, followBtn, el("button", { class: "small" }, gm), clearBtn, delBtn);
+    const actions = el("div", { class: "actions" }, zoomBtn, followBtn, gm, clearBtn, delBtn);
     const card = el("div", { class: "dev" + (id === selected ? " sel" : ""), onclick: () => select(id) }, name, meta, eta, actions);
     return card;
   }));
@@ -630,19 +703,19 @@ $("destQuery").addEventListener("keydown", e => { if (e.key === "Enter") searchD
 const replay = { active: false, playing: false, timer: null, marker: null };
 function syncReplay() {
   const d = devices[selected];
-  const has = d && d.pts.length > 1;
+  const has = d && d.clean && d.clean.length > 1;
   $("replayEmpty").classList.toggle("hidden", has);
   $("replayBox").classList.toggle("hidden", !has);
   if (!has) { stopReplay(); return; }
   const s = $("replaySlider"), wasEnd = Number(s.value) >= Number(s.max);
-  s.max = String(d.pts.length - 1);
+  s.max = String(d.clean.length - 1);
   if (!replay.active || wasEnd && !replay.playing) s.value = s.max;
-  if (!replay.active) $("replayInfo").textContent = `${d.pts.length} puntos desde ${dayTime(d.pts[0].t)}. Mueve la barra o pulsa Reproducir.`;
+  if (!replay.active) $("replayInfo").textContent = `${d.clean.length} puntos (desde ${dayTime(d.clean[0].t)}). Mueve la barra o pulsa Reproducir.`;
   else showReplayPoint();
 }
 function showReplayPoint() {
-  const d = devices[selected]; if (!d || !d.pts.length) return;
-  const i = Math.min(Number($("replaySlider").value), d.pts.length - 1), p = d.pts[i];
+  const d = devices[selected]; if (!d || !d.clean || !d.clean.length) return;
+  const i = Math.min(Number($("replaySlider").value), d.clean.length - 1), p = d.clean[i];
   replay.active = true;
   if (!replay.marker) replay.marker = L.circleMarker([p.lat, p.lng], { radius: 10, color: d.color, weight: 4, fillColor: "#fff", fillOpacity: 1 }).addTo(map);
   replay.marker.setLatLng([p.lat, p.lng]).setStyle({ color: d.color });
@@ -650,7 +723,7 @@ function showReplayPoint() {
   const parts = [`🕒 ${dayTime(p.t)}`];
   if (p.spd != null) parts.push(`${Math.round(p.spd * 3.6)} km/h`);
   if (p.bat != null && p.bat >= 0) parts.push(`🔋 ${p.bat}%`);
-  const next = d.pts[i + 1];
+  const next = d.clean[i + 1];
   if (next && next.t - p.t > 10 * 60000) parts.push(`⏸ detenido o sin señal ${Math.round((next.t - p.t) / 60000)} min`);
   $("replayInfo").textContent = parts.join(" · ");
 }
