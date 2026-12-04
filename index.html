@@ -77,6 +77,13 @@
   .checkRow { display:flex; align-items:center; gap:8px; margin:10px 0 0; font-size:14px; color:var(--text); cursor:pointer; }
   .checkRow input { width:auto; }
   a.btn { display:inline-block; padding:5px 10px; font-size:13px; border:1px solid var(--border); border-radius:8px; color:inherit; text-decoration:none; background:var(--card); }
+  .ev { display:flex; gap:8px; padding:8px 2px; border-bottom:1px solid var(--border); font-size:13px; cursor:pointer; line-height:1.4; }
+  .ev:last-child { border-bottom:none; }
+  .ev:hover { background:var(--soft); }
+  .ev .when { color:var(--muted); min-width:74px; flex:none; font-variant-numeric:tabular-nums; }
+  .ev .ic { flex:none; width:20px; text-align:center; }
+  .ev .who { font-weight:600; }
+  .evDay { font-size:12px; font-weight:600; color:var(--muted); margin:10px 0 2px; }
   .mapHint { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 14px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); }
 </style>
 <section id="viewer" class="hidden">
@@ -130,6 +137,20 @@
         </div>
         <div id="replayInfo" class="muted"></div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <h3 style="margin:0">Registro de eventos</h3>
+        <div class="row">
+          <select id="logFilter" style="width:auto;padding:5px 8px;font-size:13px">
+            <option value="all">Todos</option><option value="sel">Solo el seleccionado</option>
+          </select>
+          <button class="small" id="logCsv" title="Descargar el registro como CSV (Excel)">⬇ CSV</button>
+        </div>
+      </div>
+      <div id="logList"><p class="muted">Cargando…</p></div>
+      <button class="small hidden" id="logMore" style="margin-top:8px;width:100%">Ver más</button>
     </div>
   </div>
   <div id="mapWrap">
@@ -340,7 +361,7 @@ async function flushQueue(newest) {
   let ok = true;
   try {
     while (queue.length) {
-      const batch = Object.fromEntries(queue.slice(0, 200));
+      const batch = Object.fromEntries(queue.slice(0, 200).map(([k, p]) => [k, { ...p, srv: { ".sv": "timestamp" } }]));
       const r = await fetch(`${base()}/${dev}/history.json`, { method: "PATCH", body: JSON.stringify(batch) });
       if (!r.ok) throw 0;
       sentCount += Math.min(200, queue.length);
@@ -437,11 +458,12 @@ async function loadAll(full) {
   updateEtas();
   renderDevices();
   renderDest();
+  loadStoredEvents().then(renderLog);
   syncReplay();
 }
 
 // ---------- Limpieza del recorrido ----------
-// Quita puntos imprecisos, saltos imposibles y "picos" de ida y vuelta típicos del GPS.
+// Quita lecturas imprecisas, saltos imposibles y puntos repetidos estando quieto.
 function cleanPoints(pts) {
   const out = [];
   for (const p of pts) {
@@ -449,16 +471,24 @@ function cleanPoints(pts) {
     const prev = out[out.length - 1];
     if (prev) {
       const d = haversine(prev, p), dt = Math.max(1, (p.t - prev.t) / 1000);
-      if (d / dt > 50) continue;            // más de 180 km/h: salto falso
-      if (d < 15 && p.t - prev.t < 600000) continue; // quieto: no repetir el mismo punto
+      if (d / dt > 50) continue;                       // más de 180 km/h: salto falso
+      if (d < 15 && p.t - prev.t < 600000) continue;   // quieto: no repetir el mismo punto
     }
     out.push(p);
   }
-  // picos: A → B → C donde B se aleja y vuelve casi al mismo sitio
+  return out;
+}
+// Solo para cuando NO se puede ajustar a la carretera: quita picos evidentes de ida y vuelta
+// rápidos. Es conservador para no borrar la punta de una curva cerrada.
+function spikeFilter(pts) {
+  const out = pts.slice();
   for (let i = 1; i < out.length - 1; i++) {
     const a = out[i - 1], b = out[i], c = out[i + 1];
     const ab = haversine(a, b), bc = haversine(b, c), ac = haversine(a, c);
-    if (ab > 120 && bc > 120 && ab + bc > 2.5 * ac + 100) { out.splice(i, 1); i--; }
+    const dt = Math.max(1, (c.t - a.t) / 1000);
+    const vRep = Math.max(a.spd || 0, b.spd || 0, c.spd || 0);
+    // pico: se aleja y vuelve más rápido de lo que indica el velocímetro del GPS
+    if (ab > 150 && bc > 150 && ac < 0.25 * (ab + bc) && (ab + bc) / dt > vRep * 1.8 + 8) { out.splice(i, 1); i--; }
   }
   return out;
 }
@@ -473,6 +503,46 @@ async function snapAll() {
   snapping = true;
   try { for (const d of Object.values(devices)) await snapDevice(d); } finally { snapping = false; }
 }
+const OSRM = "https://router.project-osrm.org/route/v1/driving/";
+async function osrmRoute(chunk) {
+  const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
+  const r = await fetch(`${OSRM}${coords}?overview=false&steps=true&geometries=geojson&continue_straight=false`);
+  const j = await r.json();
+  const route = j.code === "Ok" && j.routes && j.routes[0];
+  if (!route || !route.legs || route.legs.length !== chunk.length - 1) return null;
+  return { legs: route.legs, wps: j.waypoints || [] };
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function snapChunk(chunk) {
+  let res = await osrmRoute(chunk);
+  if (!res) return null;
+  // Puntos que quedaron lejos de cualquier carretera = error del GPS: se quitan y se recalcula.
+  // (La punta de una curva cerrada SÍ está sobre la vía, así que se conserva.)
+  const good = chunk.filter((p, k) => !res.wps[k] || res.wps[k].distance <= Math.max(25, 1.5 * (p.acc || 10)));
+  if (good.length !== chunk.length && good.length >= 2) {
+    await sleep(350);
+    const res2 = await osrmRoute(good);
+    if (res2) { res = res2; chunk = good; }
+  }
+  const out = [[chunk[0].lat, chunk[0].lng]];
+  let ok = 0;
+  res.legs.forEach((leg, k) => {
+    const a = chunk[k], b = chunk[k + 1];
+    const dt = Math.max(1, (b.t - a.t) / 1000);
+    const straight = haversine(a, b);
+    // Ruta posible si se pudo recorrer en ese tiempo (máx. ~120 km/h).
+    // Tras un corte de señal largo, además no debe ser un desvío enorme.
+    const plausible = leg.distance / dt <= 33 && (dt <= 600 || leg.distance <= straight * 3 + 1500);
+    if (plausible) {
+      for (const st of leg.steps) for (const [x, y] of st.geometry.coordinates) out.push([y, x]);
+      ok++;
+    }
+    out.push([b.lat, b.lng]);
+  });
+  return { coords: out, ok, legs: res.legs.length };
+}
+
 async function snapDevice(d) {
   const pts = d.clean || [];
   if (pts.length < 2) { d.snapped = null; return; }
@@ -484,36 +554,10 @@ async function snapDevice(d) {
     const key = `${d.id}|${chunk[0].t}|${chunk[chunk.length - 1].t}|${chunk.length}`;
     let res = snapCache.get(key);
     if (!res) {
-      res = { coords: chunk.map(p => [p.lat, p.lng]), ok: 0, legs: chunk.length - 1 };
-      try {
-        // Ruta real por carretera pasando por cada punto, en orden
-        const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
-        const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=false&steps=true&geometries=geojson&continue_straight=false`);
-        const j = await r.json();
-        const legs = j.code === "Ok" && j.routes && j.routes[0] && j.routes[0].legs;
-        if (legs && legs.length === chunk.length - 1) {
-          const out = [[chunk[0].lat, chunk[0].lng]];
-          let ok = 0;
-          legs.forEach((leg, k) => {
-            const a = chunk[k], b = chunk[k + 1];
-            const straight = haversine(a, b);
-            const dt = Math.max(1, (b.t - a.t) / 1000);
-            // Se acepta la ruta por carretera si el camión pudo recorrerla en ese tiempo
-            // (máx. ~110 km/h). En curvas cerradas la ruta es mucho más larga que la línea recta,
-            // y eso es normal. Solo tras un corte largo de señal se exige además que no sea un desvío enorme.
-            const speedOk = leg.distance / dt <= 30;
-            const plausible = dt <= 600 ? speedOk : speedOk && leg.distance <= straight * 3 + 1000;
-            if (plausible) {
-              for (const st of leg.steps) for (const [x, y] of st.geometry.coordinates) out.push([y, x]);
-              ok++;
-            }
-            out.push([b.lat, b.lng]);
-          });
-          res = { coords: out, ok, legs: legs.length };
-        }
-        snapCache.set(key, res);
-      } catch { /* servicio no disponible: se usa el recorrido sin ajustar */ }
-      await new Promise(r => setTimeout(r, 350));
+      try { res = await snapChunk(chunk); } catch { res = null; }
+      if (res) snapCache.set(key, res);
+      else res = { coords: spikeFilter(chunk).map(p => [p.lat, p.lng]), ok: 0, legs: chunk.length - 1 };
+      await sleep(350);
     }
     okLegs += res.ok; totalLegs += res.legs;
     parts.push(...res.coords);
@@ -543,7 +587,7 @@ function removeDeviceLayers(id) {
 function drawAll() {
   const bounds = [];
   for (const d of Object.values(devices)) {
-    const latlngs = (snapOn && d.snapped) || d.clean.map(p => [p.lat, p.lng]);
+    const latlngs = (snapOn && d.snapped) || spikeFilter(d.clean).map(p => [p.lat, p.lng]);
     if (!d.line) d.line = L.polyline([], { color: d.color, weight: 4, opacity: .75 }).addTo(map);
     d.line.setLatLngs(latlngs);
     if (d.last) {
@@ -574,7 +618,7 @@ function drawAll() {
 
 function select(id) {
   selected = id; store.set("gps_sel", id);
-  stopReplay(); renderDevices(); syncReplay(); drawRoute(); renderSnapStatus();
+  stopReplay(); renderDevices(); syncReplay(); drawRoute(); renderSnapStatus(); if (logFilter === "sel") renderLog();
 }
 
 // ---------- Tarjetas de dispositivos ----------
@@ -606,8 +650,8 @@ function renderDevices() {
     const gm = el("a", { class: "btn", href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
     const followBtn = el("button", { class: "small", textContent: follow ? "📌 Siguiendo" : "📌 Seguir", onclick: e => { e.stopPropagation(); follow = !follow; if (follow && L0) map.setView([L0.lat, L0.lng], Math.max(map.getZoom(), 14)); renderDevices(); } });
     const zoomBtn = el("button", { class: "small", textContent: "🔍 Ver", onclick: e => { e.stopPropagation(); if (L0) map.setView([L0.lat, L0.lng], 15); } });
-    const clearBtn = confirmBtn("Borrar recorrido", async () => { await fetch(`${base()}/devices/${enc(id)}/history.json`, { method: "DELETE" }); toast("Recorrido borrado"); loadAll(true); });
-    const delBtn = confirmBtn("Eliminar", async () => { await fetch(`${base()}/devices/${enc(id)}.json`, { method: "DELETE" }); removeDeviceLayers(id); toast("Dispositivo eliminado"); loadAll(true); });
+    const clearBtn = confirmBtn("Borrar recorrido", async () => { await fetch(`${base()}/devices/${enc(id)}/history.json`, { method: "DELETE" }); logAction("🗑", `Se borró el recorrido de ${(L0 && L0.name) || id}`); toast("Recorrido borrado"); loadAll(true); });
+    const delBtn = confirmBtn("Eliminar", async () => { await fetch(`${base()}/devices/${enc(id)}.json`, { method: "DELETE" }); logAction("🗑", `Se eliminó el dispositivo ${(L0 && L0.name) || id}`); removeDeviceLayers(id); toast("Dispositivo eliminado"); loadAll(true); });
     const actions = el("div", { class: "actions" }, zoomBtn, followBtn, gm, clearBtn, delBtn);
     const card = el("div", { class: "dev" + (id === selected ? " sel" : ""), onclick: () => select(id) }, name, meta, eta, actions);
     return card;
@@ -706,7 +750,8 @@ async function setDestination(dst) {
   dest = dst;
   try { await fetch(`${base()}/destination.json`, { method: dst ? "PUT" : "DELETE", body: dst ? JSON.stringify(dst) : undefined }); } catch { toast("No se pudo guardar el destino"); }
   for (const d of Object.values(devices)) { d.etaAt = 0; d.etaT = null; d.eta = null; d.arrived = false; }
-  renderDest(); drawAll(); updateEtas(); checkAlerts();
+  logAction("🏁", dst ? `Destino fijado: ${dst.label}` : "Se quitó el destino");
+  renderDest(); drawAll(); updateEtas(); checkAlerts(); renderLog();
   if (dst) map.setView([dst.lat, dst.lng], Math.max(map.getZoom(), 12));
 }
 $("destPick").onclick = () => { picking = !picking; $("pickHint").classList.toggle("hidden", !picking); if (picking && window.innerWidth < 800) window.scrollTo({ top: 0, behavior: "smooth" }); };
@@ -775,6 +820,150 @@ $("replayPlay").onclick = () => {
   }, 150);
 };
 $("replayExit").onclick = () => { stopReplay(); syncReplay(); };
+
+// ---------- Registro de eventos ----------
+// Se arma a partir del historial guardado, así incluye lo que pasó aunque nadie tuviera la página abierta.
+let logFilter = store.get("gps_logf", "all"), logLimit = 60, storedEvents = [];
+$("logFilter").value = logFilter;
+$("logFilter").onchange = () => { logFilter = $("logFilter").value; store.set("gps_logf", logFilter); renderLog(); };
+const STOP_MIN = 5 * 60000, STOP_RADIUS = 80;
+function dur(ms) {
+  const m = Math.max(1, Math.round(ms / 60000));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? " " + (m % 60) + " min" : ""}`;
+}
+function deviceEvents(d) {
+  const ev = [], name = (d.last && d.last.name) || d.id;
+  const pts = d.pts.filter(p => p.acc == null || p.acc <= 75);
+  const add = (t, icon, text, p, kind) => ev.push({ t, icon, text, dev: d.id, name, color: d.color, lat: p && p.lat, lng: p && p.lng, kind });
+  if (!pts.length) return ev;
+  add(pts[0].t, "🟢", "Primer registro del periodo", pts[0], "start");
+
+  const gapLimit = Math.max(5 * 60000, 3 * (pts[0].int || 30) * 1000);
+  let anchor = pts[0], prev = pts[0];
+  const low = { 20: (pts[0].bat ?? 100) <= 20, 10: (pts[0].bat ?? 100) <= 10 };
+  let near = dest ? haversine(pts[0], dest) < 300 : false;
+  const closeStop = (endP, resumeP) => {
+    if (endP.t - anchor.t >= STOP_MIN) {
+      add(anchor.t, "⏸", `Parada de ${dur(endP.t - anchor.t)} (${hhmm(anchor.t)} – ${hhmm(endP.t)})`, anchor, "stop");
+      if (resumeP) add(resumeP.t, "🚚", "Reanudó la marcha", resumeP, "move");
+    }
+  };
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.t - prev.t > gapLimit) {
+      closeStop(prev, null);
+      add(prev.t, "⛔", `Sin datos durante ${dur(p.t - prev.t)}: celular apagado, app detenida o sin GPS`, prev, "gap");
+      anchor = p;
+    } else if (haversine(p, anchor) > STOP_RADIUS) {
+      closeStop(prev, p);
+      anchor = p;
+    }
+    for (const th of [20, 10]) {
+      if (p.bat == null || p.bat < 0) continue;
+      if (p.bat <= th && !low[th]) { low[th] = true; add(p.t, "🪫", `Batería baja: ${p.bat}%`, p, "bat"); }
+      if (p.bat > th + 5) low[th] = false;
+    }
+    if (dest) {
+      const n = haversine(p, dest) < 300;
+      if (n && !near) add(p.t, "🏁", "Llegó al destino", p, "arrive");
+      near = n;
+    }
+    prev = p;
+  }
+  // parada que sigue en curso
+  if (prev.t - anchor.t >= STOP_MIN) add(anchor.t, "⏸", `Detenido desde las ${hhmm(anchor.t)} (${dur(prev.t - anchor.t)} hasta el último reporte)`, anchor, "stop");
+
+  // Pérdida de señal: puntos que llegaron al servidor mucho después de tomarse (estaban guardados en el celular)
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (!p.srv || p.srv - p.t < 120000) continue;
+    let j = i;
+    while (j + 1 < pts.length && pts[j + 1].srv && pts[j + 1].srv - pts[j + 1].t >= 120000 && Math.abs(pts[j + 1].srv - p.srv) < 120000) j++;
+    add(p.t, "📵", `Sin señal ${dur(p.srv - p.t)} (volvió a las ${hhmm(p.srv)}); se recuperaron ${j - i + 1} ubicaciones guardadas`, p, "signal");
+    i = j;
+  }
+  if (d.last && isOffline(d)) add(d.last.t, "🔴", "Último reporte recibido; desde entonces sin señal o celular apagado", d.last, "offline");
+  return ev;
+}
+async function loadStoredEvents() {
+  const since = Date.now() - Number($("range").value);
+  try {
+    const j = await fb(`events.json?orderBy=${enc('"$key"')}&startAt=${enc('"' + timeKey(since) + '"')}`);
+    storedEvents = Object.values(j || {}).filter(e => e && typeof e.t === "number")
+      .map(e => ({ t: e.t, icon: e.icon || "•", text: String(e.text || ""), name: "Tú", kind: "action" }));
+  } catch {}
+}
+function logAction(icon, text) {
+  const e = { t: Date.now(), icon, text };
+  storedEvents.push({ ...e, name: "Tú", kind: "action" });
+  fetch(`${base()}/events.json`, { method: "POST", body: JSON.stringify({ ...e, t: { ".sv": "timestamp" } }) }).catch(() => {});
+}
+function allEvents() {
+  let ev = [];
+  for (const d of Object.values(devices)) if (logFilter === "all" || d.id === selected) ev.push(...deviceEvents(d));
+  ev.push(...storedEvents);
+  return ev.sort((a, b) => b.t - a.t);
+}
+// nombres de lugares para paradas y cortes de señal (con caché y sin saturar el servicio)
+const placeCache = new Map(), placeQueue = [];
+let placeBusy = false, logRerender = null;
+function placeFor(e) {
+  if (e.lat == null || !["stop", "signal", "gap", "offline", "arrive"].includes(e.kind)) return null;
+  const k = `${e.lat.toFixed(3)},${e.lng.toFixed(3)}`;
+  if (placeCache.has(k)) return placeCache.get(k);
+  if (!placeQueue.some(q => q.k === k)) placeQueue.push({ k, lat: e.lat, lng: e.lng });
+  runPlaceQueue();
+  return null;
+}
+async function runPlaceQueue() {
+  if (placeBusy) return; placeBusy = true;
+  while (placeQueue.length) {
+    const q = placeQueue.shift();
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=es&lat=${q.lat}&lon=${q.lng}`);
+      const a = (await r.json()).address || {};
+      placeCache.set(q.k, [a.village || a.hamlet || a.suburb || a.town || a.city || a.municipality, a.state].filter(Boolean).join(", ") || "");
+    } catch { placeCache.set(q.k, ""); }
+    clearTimeout(logRerender); logRerender = setTimeout(renderLog, 400);
+    await new Promise(r => setTimeout(r, 1100));
+  }
+  placeBusy = false;
+}
+function renderLog() {
+  const ev = allEvents();
+  if (!ev.length) { $("logList").replaceChildren(el("p", { class: "muted", textContent: "Todavía no hay eventos en este periodo." })); $("logMore").classList.add("hidden"); return; }
+  const rows = [];
+  let lastDay = "";
+  for (const e of ev.slice(0, logLimit)) {
+    const day = new Date(e.t).toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
+    if (day !== lastDay) { rows.push(el("div", { class: "evDay", textContent: day.charAt(0).toUpperCase() + day.slice(1) })); lastDay = day; }
+    const place = placeFor(e);
+    const who = el("span", { class: "who", style: e.color ? `color:${e.color}` : "", textContent: e.name + ": " });
+    const row = el("div", { class: "ev", title: e.lat != null ? "Ver en el mapa" : "" },
+      el("span", { class: "when", textContent: hhmm(e.t) }),
+      el("span", { class: "ic", textContent: e.icon }),
+      el("span", { class: "grow" }, who, e.text, place ? el("span", { class: "muted", textContent: ` · cerca de ${place}` }) : null));
+    if (e.lat != null) row.onclick = () => { map.setView([e.lat, e.lng], Math.max(map.getZoom(), 15)); if (window.innerWidth < 800) window.scrollTo({ top: 0, behavior: "smooth" }); };
+    rows.push(row);
+  }
+  $("logList").replaceChildren(...rows);
+  $("logMore").classList.toggle("hidden", ev.length <= logLimit);
+  $("logMore").textContent = `Ver más (${ev.length - logLimit} eventos anteriores)`;
+}
+$("logMore").onclick = () => { logLimit += 100; renderLog(); };
+$("logCsv").onclick = () => {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [["Fecha", "Hora", "Dispositivo", "Evento", "Lugar", "Latitud", "Longitud"].join(";")];
+  for (const e of allEvents()) {
+    const d = new Date(e.t);
+    const k = e.lat != null ? `${e.lat.toFixed(3)},${e.lng.toFixed(3)}` : null;
+    lines.push([d.toLocaleDateString("es-CO"), d.toLocaleTimeString("es-CO"), e.name, `${e.icon} ${e.text}`, k ? placeCache.get(k) || "" : "",
+      e.lat != null ? e.lat.toFixed(6) : "", e.lng != null ? e.lng.toFixed(6) : ""].map(q).join(";"));
+  }
+  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: `registro-trasteo-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(a); a.click(); a.remove();
+};
 
 // ---------- Ciclo del visor ----------
 function startViewer() {
