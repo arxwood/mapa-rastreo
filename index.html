@@ -99,6 +99,7 @@
         <button class="small" id="notifyBtn" title="Avisarme si un dispositivo pierde señal o llega al destino">🔔</button>
       </div>
       <label class="checkRow"><input type="checkbox" id="snapChk"> Ajustar el recorrido a la carretera</label>
+      <div id="snapStatus" class="muted" style="margin-top:4px"></div>
     </div>
 
     <div class="card">
@@ -465,7 +466,7 @@ function cleanPoints(pts) {
 // ---------- Ajustar a la carretera (OSRM map matching) ----------
 let snapOn = store.get("gps_snap", "1") === "1", snapping = false;
 $("snapChk").checked = snapOn;
-$("snapChk").onchange = () => { snapOn = $("snapChk").checked; store.set("gps_snap", snapOn ? "1" : "0"); drawAll(); snapAll(); };
+$("snapChk").onchange = () => { snapOn = $("snapChk").checked; store.set("gps_snap", snapOn ? "1" : "0"); drawAll(); renderSnapStatus(); snapAll(); };
 const snapCache = new Map();
 async function snapAll() {
   if (!snapOn || snapping) return;
@@ -475,35 +476,59 @@ async function snapAll() {
 async function snapDevice(d) {
   const pts = d.clean || [];
   if (pts.length < 2) { d.snapped = null; return; }
-  const CH = 80, parts = [];
+  const CH = 40, parts = [];
+  let okLegs = 0, totalLegs = 0;
   for (let i = 0; i < pts.length - 1; i += CH - 1) {
     const chunk = pts.slice(i, i + CH);
     if (chunk.length < 2) break;
     const key = `${d.id}|${chunk[0].t}|${chunk[chunk.length - 1].t}|${chunk.length}`;
     let res = snapCache.get(key);
     if (!res) {
-      res = chunk.map(p => [p.lat, p.lng]);
+      res = { coords: chunk.map(p => [p.lat, p.lng]), ok: 0, legs: chunk.length - 1 };
       try {
+        // Ruta real por carretera pasando por cada punto, en orden
         const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
-        const rad = chunk.map(p => Math.min(50, Math.max(15, p.acc || 25))).join(";");
-        const ts = chunk.map(p => Math.round(p.t / 1000)).join(";");
-        const r = await fetch(`https://router.project-osrm.org/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=split&tidy=true&radiuses=${rad}&timestamps=${ts}`);
+        const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=false&steps=true&geometries=geojson&continue_straight=false`);
         const j = await r.json();
-        if (j.code === "Ok" && j.matchings && j.matchings.length) {
-          const conf = j.matchings.reduce((s, m) => s + (m.confidence || 0), 0) / j.matchings.length;
-          if (conf > 0.2) res = j.matchings.flatMap(m => m.geometry.coordinates.map(([x, y]) => [y, x]));
+        const legs = j.code === "Ok" && j.routes && j.routes[0] && j.routes[0].legs;
+        if (legs && legs.length === chunk.length - 1) {
+          const out = [[chunk[0].lat, chunk[0].lng]];
+          let ok = 0;
+          legs.forEach((leg, k) => {
+            const a = chunk[k], b = chunk[k + 1];
+            const straight = haversine(a, b);
+            const dt = Math.max(1, (b.t - a.t) / 1000);
+            // Si la ruta da una vuelta absurda (mucho más larga de lo posible), se usa la línea recta
+            const plausible = leg.distance <= straight * 2.5 + 250 && leg.distance / dt < 45;
+            if (plausible) {
+              for (const st of leg.steps) for (const [x, y] of st.geometry.coordinates) out.push([y, x]);
+              ok++;
+            }
+            out.push([b.lat, b.lng]);
+          });
+          res = { coords: out, ok, legs: legs.length };
         }
         snapCache.set(key, res);
-      } catch { /* sin conexión con el servicio: se usa el recorrido sin ajustar */ }
-      await new Promise(r => setTimeout(r, 300));
+      } catch { /* servicio no disponible: se usa el recorrido sin ajustar */ }
+      await new Promise(r => setTimeout(r, 350));
     }
-    parts.push(...res);
+    okLegs += res.ok; totalLegs += res.legs;
+    parts.push(...res.coords);
   }
-  // une el final ajustado con la última posición real
-  const lastP = pts[pts.length - 1];
-  parts.push([lastP.lat, lastP.lng]);
   d.snapped = parts;
+  d.snapInfo = { ok: okLegs, total: totalLegs };
   if (snapOn && d.line) d.line.setLatLngs(parts);
+  renderSnapStatus();
+}
+function renderSnapStatus() {
+  const d = devices[selected];
+  if (!snapOn) return $("snapStatus").textContent = "";
+  if (!d || !d.snapInfo || !d.snapInfo.total) return $("snapStatus").textContent = "";
+  const { ok, total } = d.snapInfo;
+  $("snapStatus").textContent = ok === 0
+    ? "⚠️ No se pudo ajustar a la carretera (servicio de rutas no disponible). Se muestra el recorrido directo."
+    : ok < total ? `✓ Ajustado a la carretera (${Math.round(100 * ok / total)} % del recorrido; el resto se dibuja directo).`
+    : "✓ Ajustado a la carretera.";
 }
 
 function removeDeviceLayers(id) {
@@ -546,7 +571,7 @@ function drawAll() {
 
 function select(id) {
   selected = id; store.set("gps_sel", id);
-  stopReplay(); renderDevices(); syncReplay(); drawRoute();
+  stopReplay(); renderDevices(); syncReplay(); drawRoute(); renderSnapStatus();
 }
 
 // ---------- Tarjetas de dispositivos ----------
