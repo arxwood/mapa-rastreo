@@ -498,8 +498,11 @@ async function snapDevice(d) {
             const a = chunk[k], b = chunk[k + 1];
             const straight = haversine(a, b);
             const dt = Math.max(1, (b.t - a.t) / 1000);
-            // Si la ruta da una vuelta absurda (mucho más larga de lo posible), se usa la línea recta
-            const plausible = leg.distance <= straight * 2.5 + 250 && leg.distance / dt < 45;
+            // Se acepta la ruta por carretera si el camión pudo recorrerla en ese tiempo
+            // (máx. ~110 km/h). En curvas cerradas la ruta es mucho más larga que la línea recta,
+            // y eso es normal. Solo tras un corte largo de señal se exige además que no sea un desvío enorme.
+            const speedOk = leg.distance / dt <= 30;
+            const plausible = dt <= 600 ? speedOk : speedOk && leg.distance <= straight * 3 + 1000;
             if (plausible) {
               for (const st of leg.steps) for (const [x, y] of st.geometry.coordinates) out.push([y, x]);
               ok++;
