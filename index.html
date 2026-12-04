@@ -50,11 +50,26 @@
   #panel { overflow-y:auto; padding:12px; border-right:1px solid var(--border); }
   #mapWrap { position:relative; }
   #map { position:absolute; inset:0; }
+  #sheetHandle { display:none; }
   @media (max-width:800px) {
-    #viewer { grid-template-columns:1fr; grid-template-rows:52vh auto; height:auto; }
-    #mapWrap { order:-1; height:52vh; }
-    #panel { border-right:none; overflow:visible; }
+    #viewer { display:block; position:fixed; top:56px; left:0; right:0; bottom:0; height:auto; }
+    #mapWrap { position:absolute; inset:0; }
+    #panel { position:fixed; left:0; right:0; bottom:0; z-index:1100; height:var(--sheet, 200px); max-height:calc(100vh - 70px);
+      background:var(--bg); border-right:none; border-radius:18px 18px 0 0; box-shadow:0 -6px 24px rgba(0,0,0,.25);
+      padding:0 12px 16px; overflow-y:auto; overscroll-behavior:contain; transition:height .28s cubic-bezier(.2,.8,.2,1); }
+    #panel.dragging { transition:none; }
+    #sheetHandle { display:block; position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 0 10px; margin:0 -12px 6px; touch-action:none; cursor:grab; user-select:none; }
+    #sheetHandle .bar { width:44px; height:5px; border-radius:3px; background:var(--muted); opacity:.55; margin:0 auto 8px; }
+    #sheetPeek { font-size:14px; text-align:center; padding:0 14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    #sheetPeek b { font-weight:600; }
   }
+  .truck { width:38px; height:38px; transition:filter .2s; filter:drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+  .truck.sel { filter:drop-shadow(0 0 6px var(--c)) drop-shadow(0 2px 3px rgba(0,0,0,.5)); }
+  .truck svg { display:block; width:38px; height:38px; }
+  .stats3 { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+  .stat { background:var(--bg); border-radius:10px; padding:8px; }
+  .stat .v { font-size:18px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .stat .l { font-size:11px; color:var(--muted); margin-top:2px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:12px; }
   .card h3 { margin:0 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
   .alert { border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:14px; border:1px solid; }
@@ -88,6 +103,7 @@
 </style>
 <section id="viewer" class="hidden">
   <div id="panel">
+    <div id="sheetHandle" aria-label="Arrastra para ver más"><div class="bar"></div><div id="sheetPeek">Cargando…</div></div>
     <div id="alerts"></div>
 
     <div class="card">
@@ -107,6 +123,11 @@
       </div>
       <label class="checkRow"><input type="checkbox" id="snapChk"> Ajustar el recorrido a la carretera</label>
       <div id="snapStatus" class="muted" style="margin-top:4px"></div>
+    </div>
+
+    <div class="card" id="sumCard">
+      <h3 id="sumTitle">Resumen del viaje</h3>
+      <div id="sumBody" class="muted">Selecciona un dispositivo.</div>
     </div>
 
     <div class="card">
@@ -411,7 +432,8 @@ const devices = {}; // id -> { id, color, last, keys:Set, pts:[], maxT, line, ma
 
 function initMap() {
   if (map) return;
-  map = L.map("map", { zoomControl: true }).setView([4.6, -74.08], 6);
+  map = L.map("map", { zoomControl: true, attributionControl: false }).setView([4.6, -74.08], 6);
+  L.control.attribution({ position: isMobile() ? "topright" : "bottomright" }).addTo(map);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
   map.on("click", e => { if (picking) setDestination({ lat: e.latlng.lat, lng: e.latlng.lng, label: `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}` }); });
   map.on("dragstart", () => { follow = false; });
@@ -458,6 +480,7 @@ async function loadAll(full) {
   updateEtas();
   renderDevices();
   renderDest();
+  renderSummary();
   loadStoredEvents().then(renderLog);
   syncReplay();
 }
@@ -566,6 +589,7 @@ async function snapDevice(d) {
   d.snapInfo = { ok: okLegs, total: totalLegs };
   if (snapOn && d.line) d.line.setLatLngs(parts);
   renderSnapStatus();
+  if (d.id === selected) renderSummary();
 }
 function renderSnapStatus() {
   const d = devices[selected];
@@ -592,13 +616,16 @@ function drawAll() {
     d.line.setLatLngs(latlngs);
     if (d.last) {
       const ll = [d.last.lat, d.last.lng];
+      const hd = headingOf(d);
       if (!d.marker) {
-        d.marker = L.circleMarker(ll, { radius: 9, color: "#fff", weight: 3, fillColor: d.color, fillOpacity: 1 }).addTo(map);
+        d.marker = L.marker(ll, { icon: truckIcon(), zIndexOffset: 500 }).addTo(map);
         d.marker.on("click", () => select(d.id));
+        d.marker.bindTooltip(d.last.name || d.id, { direction: "top", offset: [0, -18] });
+        d.shownHeading = hd;
       }
-      d.marker.setLatLng(ll);
-      d.marker.setStyle({ fillColor: isOffline(d) ? "#9ca3af" : d.color });
-      d.marker.bindTooltip(d.last.name || d.id, { direction: "top", offset: [0, -8] });
+      styleTruck(d);
+      animateTruck(d, ll, hd);
+      d.marker.setTooltipContent(d.last.name || d.id);
       bounds.push(ll, ...latlngs);
     }
   }
@@ -616,13 +643,170 @@ function drawAll() {
   if (follow && s && s.last && !replay.active) map.panTo([s.last.lat, s.last.lng]);
 }
 
+// ---------- Camión: ícono, dirección y animación ----------
+function truckIcon() {
+  return L.divIcon({ className: "", iconSize: [38, 38], iconAnchor: [19, 19], html:
+    `<div class="truck"><svg viewBox="0 0 38 38" aria-hidden="true">
+      <rect x="10" y="15" width="18" height="20" rx="2.5" style="fill:var(--c)" stroke="#fff" stroke-width="2"/>
+      <line x1="13" y1="21" x2="25" y2="21" stroke="#fff" stroke-opacity=".45" stroke-width="1.5"/>
+      <line x1="13" y1="26" x2="25" y2="26" stroke="#fff" stroke-opacity=".45" stroke-width="1.5"/>
+      <rect x="11.5" y="3" width="15" height="11" rx="3.5" style="fill:var(--c)" stroke="#fff" stroke-width="2"/>
+      <rect x="13.5" y="5" width="11" height="3.6" rx="1.2" fill="#fff" fill-opacity=".9"/>
+    </svg></div>` });
+}
+function bearing(a, b) {
+  const r = x => x * Math.PI / 180;
+  const y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat));
+  const x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+// Dirección de avance: desde un punto anterior a más de 20 m hasta el último
+function headingOf(d) {
+  const pts = d.clean || [];
+  const last = d.last;
+  if (!last) return d.heading || 0;
+  for (let i = pts.length - 1; i >= 0; i--) {
+    if (haversine(pts[i], last) > 20) { d.heading = bearing(pts[i], last); break; }
+  }
+  return d.heading || 0;
+}
+function styleTruck(d) {
+  const e = d.marker && d.marker.getElement();
+  const t = e && e.querySelector(".truck");
+  if (!t) return;
+  t.style.setProperty("--c", isOffline(d) ? "#9ca3af" : d.color);
+  t.classList.toggle("sel", d.id === selected);
+}
+const reduceMotion = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function setTruckRotation(d, deg) {
+  const t = d.marker.getElement() && d.marker.getElement().querySelector(".truck");
+  if (t) t.style.transform = `rotate(${deg}deg)`;
+}
+// Desliza el camión hasta la nueva posición y gira por el camino más corto
+function animateTruck(d, ll, hd) {
+  const from = d.marker.getLatLng();
+  const fromH = d.shownHeading ?? hd;
+  const dH = ((hd - fromH + 540) % 360) - 180;
+  cancelAnimationFrame(d.anim);
+  const far = map.distance(from, ll) > 5000;
+  if (reduceMotion || document.hidden || far || (map.distance(from, ll) < 0.5 && Math.abs(dH) < 1)) {
+    d.marker.setLatLng(ll); d.shownHeading = hd; setTruckRotation(d, hd); return;
+  }
+  const t0 = performance.now(), DUR = 1400;
+  const step = now => {
+    const k = Math.min(1, (now - t0) / DUR), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    d.marker.setLatLng([from.lat + (ll[0] - from.lat) * e, from.lng + (ll[1] - from.lng) * e]);
+    d.shownHeading = fromH + dH * e;
+    setTruckRotation(d, d.shownHeading);
+    if (k < 1) d.anim = requestAnimationFrame(step);
+  };
+  d.anim = requestAnimationFrame(step);
+}
+
+// ---------- Resumen del viaje ----------
+function renderSummary() {
+  const d = devices[selected];
+  const pts = d ? (d.pts || []).filter(p => p.acc == null || p.acc <= 75) : [];
+  $("sumTitle").textContent = d ? `Resumen del viaje · ${(d.last && d.last.name) || d.id}` : "Resumen del viaje";
+  if (pts.length < 2) { $("sumBody").replaceChildren(el("span", { class: "muted", textContent: "Aún no hay suficiente recorrido en este periodo." })); return; }
+  const gapLimit = Math.max(5 * 60000, 3 * (pts[0].int || 30) * 1000);
+  let moving = 0, stopped = 0, noData = 0, distMove = 0, vmax = 0, segMax = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dt = b.t - a.t, dist = haversine(a, b);
+    if (dt > gapLimit) { noData += dt; continue; }
+    const v = dist / Math.max(1, dt / 1000);
+    if (v > 50) continue;
+    if (v >= 0.8) { moving += dt; distMove += dist; } else stopped += dt;
+    if (dt >= 20000 && v > segMax) segMax = v;
+  }
+  // Velocidad máxima: la que mide el GPS (más confiable); si no la envía, la estimada entre puntos
+  const reported = pts.filter(p => p.spd != null && p.spd >= 0 && p.spd < 40).map(p => p.spd);
+  vmax = reported.length ? Math.max(...reported) : segMax;
+  // Distancia: la del recorrido ajustado a la carretera si está disponible (más exacta en curvas)
+  let dist = 0;
+  if (snapOn && d.snapped && d.snapInfo && d.snapInfo.ok) {
+    for (let i = 1; i < d.snapped.length; i++) dist += haversine({ lat: d.snapped[i - 1][0], lng: d.snapped[i - 1][1] }, { lat: d.snapped[i][0], lng: d.snapped[i][1] });
+  } else dist = distMove;
+  const vavg = moving ? dist / (moving / 1000) : 0;
+  const stops = deviceEvents(d).filter(e => e.kind === "stop").length;
+  const tile = (v, l) => el("div", { class: "stat" }, el("div", { class: "v", textContent: v }), el("div", { class: "l", textContent: l }));
+  const total = pts[pts.length - 1].t - pts[0].t;
+  $("sumBody").replaceChildren(
+    el("div", { class: "stats3" },
+      tile(km(dist), "Recorrido"),
+      tile(dur(total), "Tiempo total"),
+      tile(dur(moving), "En movimiento"),
+      tile(dur(stopped), `Detenido (${stops} parada${stops === 1 ? "" : "s"})`),
+      tile(`${Math.round(vavg * 3.6)} km/h`, "Vel. promedio"),
+      tile(`${Math.round(vmax * 3.6)} km/h`, "Vel. máxima")),
+    noData > 0 ? el("div", { class: "muted", style: "margin-top:6px", textContent: `Sin datos: ${dur(noData)} (celular apagado o app detenida).` }) : null,
+    el("div", { class: "muted", style: "margin-top:6px", textContent: `Periodo: ${dayTime(pts[0].t)} – ${dayTime(pts[pts.length - 1].t)}` }));
+}
+
+// ---------- Hoja deslizable (celular) ----------
+const isMobile = () => window.innerWidth <= 800;
+let sheetState = "peek";
+const sheetH = st => st === "peek" ? 200 : st === "half" ? Math.round(innerHeight * 0.55) : innerHeight - 70;
+function setSheet(st) {
+  sheetState = st;
+  $("panel").style.setProperty("--sheet", sheetH(st) + "px");
+  if (st === "peek") $("panel").scrollTop = 0;
+}
+(function initSheet() {
+  const h = $("sheetHandle"), panel = $("panel");
+  let y0 = 0, h0 = 0, t0 = 0, moved = 0, dragging = false;
+  h.addEventListener("pointerdown", e => {
+    if (!isMobile()) return;
+    dragging = true; moved = 0; y0 = e.clientY; t0 = performance.now();
+    h0 = panel.getBoundingClientRect().height;
+    panel.classList.add("dragging"); h.setPointerCapture(e.pointerId);
+  });
+  h.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    moved = Math.max(moved, Math.abs(e.clientY - y0));
+    const nh = Math.min(innerHeight - 70, Math.max(120, h0 + (y0 - e.clientY)));
+    panel.style.setProperty("--sheet", nh + "px");
+  });
+  const end = e => {
+    if (!dragging) return;
+    dragging = false; panel.classList.remove("dragging");
+    if (moved < 6) { setSheet(sheetState === "peek" ? "half" : sheetState === "half" ? "full" : "peek"); return; }
+    const cur = panel.getBoundingClientRect().height;
+    const v = (y0 - e.clientY) / Math.max(1, performance.now() - t0); // px/ms, + = hacia arriba
+    const order = ["peek", "half", "full"];
+    let best = order.reduce((a, b) => Math.abs(sheetH(b) - cur) < Math.abs(sheetH(a) - cur) ? b : a);
+    if (Math.abs(v) > 0.5) {
+      const i = order.indexOf(best), dir = v > 0 ? 1 : -1;
+      if (sheetH(best) * dir < cur * dir) best = order[Math.max(0, Math.min(2, i + dir))];
+    }
+    setSheet(best);
+  };
+  h.addEventListener("pointerup", end);
+  h.addEventListener("pointercancel", end);
+  window.addEventListener("resize", () => { if (isMobile()) setSheet(sheetState); });
+  setSheet("peek");
+})();
+function renderPeek() {
+  const d = devices[selected];
+  if (!d || !d.last) { $("sheetPeek").textContent = "Desliza hacia arriba para ver dispositivos y eventos"; return; }
+  const off = isOffline(d);
+  const parts = [off ? `sin señal ${ago(d.last.t)}` : "en línea"];
+  if (!off && d.last.spd != null) parts.push(`${Math.round(d.last.spd * 3.6)} km/h`);
+  if (dest && d.arrived) parts.push("llegó ✅");
+  else if (dest && d.eta) parts.push(`faltan ${km(d.eta.dist)} · llega ${hhmm(Date.now() + d.eta.dur * 1000)}`);
+  $("sheetPeek").replaceChildren(el("span", { style: `color:${d.color}`, textContent: "● " }), el("b", { textContent: d.last.name || d.id }), " · " + parts.join(" · "));
+}
+
 function select(id) {
   selected = id; store.set("gps_sel", id);
-  stopReplay(); renderDevices(); syncReplay(); drawRoute(); renderSnapStatus(); if (logFilter === "sel") renderLog();
+  stopReplay(); renderDevices(); syncReplay(); drawRoute(); renderSnapStatus(); renderSummary();
+  for (const d of Object.values(devices)) if (d.marker) styleTruck(d);
+  if (logFilter === "sel") renderLog();
 }
 
 // ---------- Tarjetas de dispositivos ----------
 function renderDevices() {
+  renderPeek();
   const ids = Object.keys(devices);
   if (!ids.length) {
     $("devList").replaceChildren(el("p", { class: "muted", textContent: "Aún no hay dispositivos. Inicia el rastreo en la app del celular o pulsa «＋ Agregar»." }));
@@ -649,7 +833,7 @@ function renderDevices() {
     }
     const gm = el("a", { class: "btn", href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
     const followBtn = el("button", { class: "small", textContent: follow ? "📌 Siguiendo" : "📌 Seguir", onclick: e => { e.stopPropagation(); follow = !follow; if (follow && L0) map.setView([L0.lat, L0.lng], Math.max(map.getZoom(), 14)); renderDevices(); } });
-    const zoomBtn = el("button", { class: "small", textContent: "🔍 Ver", onclick: e => { e.stopPropagation(); if (L0) map.setView([L0.lat, L0.lng], 15); } });
+    const zoomBtn = el("button", { class: "small", textContent: "🔍 Ver", onclick: e => { e.stopPropagation(); if (L0) map.setView([L0.lat, L0.lng], 15); if (isMobile()) setSheet("peek"); } });
     const clearBtn = confirmBtn("Borrar recorrido", async () => { await fetch(`${base()}/devices/${enc(id)}/history.json`, { method: "DELETE" }); logAction("🗑", `Se borró el recorrido de ${(L0 && L0.name) || id}`); toast("Recorrido borrado"); loadAll(true); });
     const delBtn = confirmBtn("Eliminar", async () => { await fetch(`${base()}/devices/${enc(id)}.json`, { method: "DELETE" }); logAction("🗑", `Se eliminó el dispositivo ${(L0 && L0.name) || id}`); removeDeviceLayers(id); toast("Dispositivo eliminado"); loadAll(true); });
     const actions = el("div", { class: "actions" }, zoomBtn, followBtn, gm, clearBtn, delBtn);
@@ -754,7 +938,7 @@ async function setDestination(dst) {
   renderDest(); drawAll(); updateEtas(); checkAlerts(); renderLog();
   if (dst) map.setView([dst.lat, dst.lng], Math.max(map.getZoom(), 12));
 }
-$("destPick").onclick = () => { picking = !picking; $("pickHint").classList.toggle("hidden", !picking); if (picking && window.innerWidth < 800) window.scrollTo({ top: 0, behavior: "smooth" }); };
+$("destPick").onclick = () => { picking = !picking; $("pickHint").classList.toggle("hidden", !picking); if (picking && isMobile()) setSheet("peek"); };
 $("destClear").onclick = () => setDestination(null);
 async function searchDest() {
   const q = $("destQuery").value.trim(); if (!q) return;
@@ -943,7 +1127,7 @@ function renderLog() {
       el("span", { class: "when", textContent: hhmm(e.t) }),
       el("span", { class: "ic", textContent: e.icon }),
       el("span", { class: "grow" }, who, e.text, place ? el("span", { class: "muted", textContent: ` · cerca de ${place}` }) : null));
-    if (e.lat != null) row.onclick = () => { map.setView([e.lat, e.lng], Math.max(map.getZoom(), 15)); if (window.innerWidth < 800) window.scrollTo({ top: 0, behavior: "smooth" }); };
+    if (e.lat != null) row.onclick = () => { map.setView([e.lat, e.lng], Math.max(map.getZoom(), 15)); if (isMobile()) setSheet("peek"); };
     rows.push(row);
   }
   $("logList").replaceChildren(...rows);
