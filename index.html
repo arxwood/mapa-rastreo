@@ -3,111 +3,229 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2563eb">
 <title>Rastreador GPS</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --bad:#dc2626; --border:#e5e7eb; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#111318; --card:#1b1e25; --text:#eef0f3; --muted:#9aa1ad; --border:#2c313b; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:14px 16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border); background:var(--card); }
-  header h1 { font-size:18px; margin:0; }
-  nav button { margin-left:6px; }
-  main { padding:16px; max-width:900px; margin:0 auto; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
-  label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
-  input, select { width:100%; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; }
-  button { padding:10px 16px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:15px; cursor:pointer; }
-  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
-  button.danger { background:var(--bad); color:#fff; border-color:var(--bad); }
-  button.big { width:100%; padding:16px; font-size:18px; margin-top:12px; }
+  :root { --bg:#f3f4f6; --card:#fff; --text:#111827; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; --border:#e5e7eb; --soft:#eef2ff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b22; --text:#eef0f3; --muted:#9aa1ad; --border:#2a2f3a; --soft:#1e2433; } }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:15px; }
+  button, input, select { font:inherit; color:inherit; }
+  button { padding:9px 14px; border-radius:10px; border:1px solid var(--border); background:var(--card); cursor:pointer; }
+  button:hover { filter:brightness(.97); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); }
+  button.small { padding:5px 10px; font-size:13px; border-radius:8px; }
+  input, select { width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:var(--bg); }
   .hidden { display:none !important; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; }
-  .stat { font-size:14px; color:var(--muted); margin-top:8px; line-height:1.6; }
-  .stat b { color:var(--text); }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; }
-  .dot.on { background:var(--ok); animation: pulse 1.5s infinite; }
-  @keyframes pulse { 50% { opacity:.3; } }
-  #map { height:60vh; min-height:320px; border-radius:12px; border:1px solid var(--border); }
-  .hint { font-size:13px; color:var(--muted); }
+  .muted { color:var(--muted); font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; min-width:0; }
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
+
+<style>
+  header { height:56px; display:flex; align-items:center; justify-content:space-between; padding:0 14px; background:var(--card); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:1000; }
+  header h1 { font-size:17px; margin:0; white-space:nowrap; }
+  .tabs { display:flex; gap:4px; }
+  .tabs button { border:none; background:none; padding:8px 12px; border-radius:8px; color:var(--muted); }
+  .tabs button.active { background:var(--soft); color:var(--accent); font-weight:600; }
+</style>
 <header>
-  <h1>📍 Rastreador GPS</h1>
-  <nav>
-    <button id="navTrack">Enviar</button>
-    <button id="navMap">Mapa</button>
-    <button id="navSetup">⚙️</button>
+  <h1>📍 Rastreador</h1>
+  <nav class="tabs">
+    <button data-view="viewer">Mapa</button>
+    <button data-view="track">Enviar</button>
+    <button data-view="setup">⚙️</button>
   </nav>
 </header>
 
-<main>
-  <!-- CONFIGURACIÓN -->
-  <section id="setup" class="hidden">
+<!-- ================= MAPA ================= -->
+<style>
+  #viewer { display:grid; grid-template-columns:360px 1fr; height:calc(100vh - 56px); }
+  #panel { overflow-y:auto; padding:12px; border-right:1px solid var(--border); }
+  #mapWrap { position:relative; }
+  #map { position:absolute; inset:0; }
+  @media (max-width:800px) {
+    #viewer { grid-template-columns:1fr; grid-template-rows:52vh auto; height:auto; }
+    #mapWrap { order:-1; height:52vh; }
+    #panel { border-right:none; overflow:visible; }
+  }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:12px; }
+  .card h3 { margin:0 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .alert { border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:14px; border:1px solid; }
+  .alert.bad { background:#fef2f2; border-color:#fecaca; color:#991b1b; }
+  .alert.good { background:#f0fdf4; border-color:#bbf7d0; color:#166534; }
+  @media (prefers-color-scheme: dark) { .alert.bad { background:#2a1414; border-color:#5b1f1f; color:#fca5a5; } .alert.good { background:#10241a; border-color:#1f5137; color:#86efac; } }
+  .dev { border:1px solid var(--border); border-radius:12px; padding:10px; margin-bottom:8px; cursor:pointer; }
+  .dev.sel { border-color:var(--accent); box-shadow:0 0 0 2px var(--soft); }
+  .dev .name { font-weight:600; display:flex; align-items:center; gap:8px; }
+  .swatch { width:12px; height:12px; border-radius:50%; flex:none; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:99px; margin-left:auto; font-weight:500; }
+  .badge.on { background:#dcfce7; color:#166534; } .badge.off { background:#fee2e2; color:#991b1b; }
+  .dev .meta { font-size:13px; color:var(--muted); margin-top:4px; line-height:1.5; }
+  .dev .eta { font-size:14px; margin-top:6px; }
+  .dev .actions { margin-top:8px; display:none; gap:6px; flex-wrap:wrap; }
+  .dev.sel .actions { display:flex; }
+  .results button { display:block; width:100%; text-align:left; margin-top:6px; font-size:13px; }
+  #replayInfo { font-size:13px; margin-top:6px; min-height:2.4em; }
+  input[type=range] { padding:0; }
+  .mapHint { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 14px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); }
+</style>
+<section id="viewer" class="hidden">
+  <div id="panel">
+    <div id="alerts"></div>
+
     <div class="card">
-      <h2 style="margin-top:0">Configuración</h2>
-      <p class="hint">Usa la misma configuración en el celular que rastreas y en el dispositivo donde verás el mapa.</p>
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h3 style="margin:0">Dispositivos</h3>
+        <button class="small primary" id="addDevBtn">＋ Agregar</button>
+      </div>
+      <div id="devList"><p class="muted">Cargando…</p></div>
+      <div class="row" style="margin-top:6px">
+        <select id="range" class="grow">
+          <option value="3600000">Recorrido: última hora</option>
+          <option value="21600000">Recorrido: últimas 6 h</option>
+          <option value="86400000" selected>Recorrido: últimas 24 h</option>
+          <option value="259200000">Recorrido: últimos 3 días</option>
+        </select>
+        <button class="small" id="notifyBtn" title="Avisarme si un dispositivo pierde señal o llega al destino">🔔</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Destino</h3>
+      <div id="destInfo" class="muted" style="margin-bottom:8px">Sin destino. Búscalo o márcalo en el mapa para ver distancia y hora de llegada.</div>
+      <div class="row">
+        <input id="destQuery" class="grow" placeholder="Ciudad o dirección de destino">
+        <button class="small" id="destSearch">Buscar</button>
+      </div>
+      <div id="destResults" class="results"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="small" id="destPick">📍 Marcar en el mapa</button>
+        <button class="small danger hidden" id="destClear">Quitar destino</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Repetir recorrido</h3>
+      <p class="muted" id="replayEmpty" style="margin:0">Selecciona un dispositivo con recorrido.</p>
+      <div id="replayBox" class="hidden">
+        <input type="range" id="replaySlider" min="0" max="0" value="0">
+        <div class="row" style="margin-top:6px">
+          <button class="small" id="replayPlay">▶ Reproducir</button>
+          <select id="replaySpeed" style="width:auto">
+            <option value="1">x1</option><option value="5" selected>x5</option><option value="20">x20</option>
+          </select>
+          <button class="small" id="replayExit">Salir</button>
+        </div>
+        <div id="replayInfo" class="muted"></div>
+      </div>
+    </div>
+  </div>
+  <div id="mapWrap">
+    <div id="map"></div>
+    <div id="pickHint" class="mapHint hidden">Toca el mapa para marcar el destino</div>
+  </div>
+</section>
+
+<!-- ================= ENVIAR (desde el navegador) ================= -->
+<style>
+  .page { max-width:560px; margin:0 auto; padding:16px; }
+  .big { width:100%; padding:15px; font-size:17px; margin-top:12px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; }
+  .dot.on { background:var(--ok); animation:pulse 1.5s infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  .stats div { padding:3px 0; font-size:14px; }
+</style>
+<section id="track" class="hidden">
+  <div class="page">
+    <div class="card">
+      <h2 style="margin:0 0 6px"><span id="trackDot" class="dot"></span>Enviar desde este navegador</h2>
+      <p class="muted">Úsalo en un iPhone u otro celular sin la app de Android. La página debe quedar <b>abierta y con la pantalla encendida</b>; para rastreo en segundo plano usa la app de Android.</p>
+      <label for="sendName">Nombre de este dispositivo</label>
+      <input id="sendName" placeholder="Ej: Carro de Ana">
+      <button class="primary big" id="startBtn">▶ Iniciar rastreo</button>
+      <button class="big danger hidden" id="stopBtn">■ Detener</button>
+      <div class="stats" id="trackStats" style="margin-top:12px"><span class="muted">Sin datos todavía.</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= CONFIGURACIÓN ================= -->
+<section id="setup" class="hidden">
+  <div class="page">
+    <div class="card">
+      <h2 style="margin:0 0 6px">Configuración</h2>
+      <p class="muted">Todos tus dispositivos usan la misma URL y la misma clave.</p>
       <label for="dbUrl">URL de Firebase Realtime Database</label>
       <input id="dbUrl" placeholder="https://mi-proyecto-default-rtdb.firebaseio.com">
-      <label for="secretKey">Clave secreta del dispositivo (larga y difícil de adivinar)</label>
-      <div class="row">
-        <input id="secretKey" style="flex:1" placeholder="ej. a8f3k2...">
-        <button id="genKey" type="button">Generar</button>
-      </div>
-      <label for="interval">Enviar ubicación cada</label>
+      <label for="secretKey">Clave secreta</label>
+      <div class="row"><input id="secretKey" class="grow"><button id="genKey">Generar</button></div>
+      <label for="interval">Al enviar desde este navegador, enviar cada</label>
       <select id="interval">
-        <option value="10">10 segundos</option>
-        <option value="30" selected>30 segundos</option>
-        <option value="60">1 minuto</option>
-        <option value="300">5 minutos</option>
+        <option value="10">10 segundos</option><option value="30" selected>30 segundos</option>
+        <option value="60">1 minuto</option><option value="300">5 minutos</option>
       </select>
       <button class="primary big" id="saveSetup">Guardar</button>
-      <p id="setupMsg" class="stat"></p>
+      <p id="setupMsg" class="muted"></p>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- MODO RASTREO (en el celular) -->
-  <section id="track" class="hidden">
-    <div class="card">
-      <h2 style="margin-top:0"><span id="trackDot" class="dot"></span>Enviar ubicación</h2>
-      <p class="hint">Abre esta pantalla en el celular que quieres rastrear. Mantén la página abierta: el navegador detiene el GPS si la cierras o cambias de app.</p>
-      <button class="primary big" id="startBtn">▶ Iniciar rastreo</button>
-      <button class="danger big hidden" id="stopBtn">■ Detener</button>
-      <div class="stat" id="trackStats">Sin datos todavía.</div>
-    </div>
-  </section>
+<!-- ================= MODAL AGREGAR DISPOSITIVO ================= -->
+<style>
+  .modalBg { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:2000; display:flex; align-items:center; justify-content:center; padding:16px; }
+  .modal { background:var(--card); border-radius:16px; max-width:520px; width:100%; max-height:90vh; overflow:auto; padding:18px; }
+  .modal h2 { margin:0 0 4px; font-size:19px; }
+  .modal h4 { margin:16px 0 6px; }
+  .copyRow { display:flex; gap:6px; margin-top:6px; }
+  .copyRow input { font-family:ui-monospace,monospace; font-size:12px; padding:8px; }
+  #qr { display:flex; justify-content:center; padding:10px; background:#fff; border-radius:12px; width:max-content; margin:8px auto; }
+  .modal ol { padding-left:20px; margin:6px 0; font-size:14px; line-height:1.6; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:10px 16px; border-radius:10px; z-index:3000; font-size:14px; }
+</style>
+<div id="addModal" class="modalBg hidden">
+  <div class="modal">
+    <div class="row" style="justify-content:space-between"><h2>Agregar otro dispositivo</h2><button class="small" id="closeModal">✕</button></div>
+    <p class="muted">Cada dispositivo necesita un <b>nombre distinto</b> (ej. "Camión 1", "Camión 2").</p>
 
-  <!-- MODO MAPA (en cualquier dispositivo) -->
-  <section id="viewer" class="hidden">
-    <div class="card">
-      <div class="row" style="justify-content:space-between;align-items:center">
-        <div class="stat" id="lastInfo" style="margin:0">Cargando…</div>
-        <div class="row">
-          <select id="range" style="width:auto">
-            <option value="3600000">Última hora</option>
-            <option value="86400000" selected>Últimas 24 h</option>
-            <option value="604800000">Últimos 7 días</option>
-          </select>
-          <button id="refreshBtn">↻</button>
-        </div>
-      </div>
-    </div>
-    <div id="map"></div>
-    <p class="hint">El mapa se actualiza solo cada 15 segundos.</p>
-    <div class="card">
-      <button class="danger" id="clearBtn">Borrar historial</button>
-      <span id="clearMsg" class="stat"></span>
-    </div>
-  </section>
-</main>
+    <h4>📱 Android (recomendado: funciona en segundo plano)</h4>
+    <ol>
+      <li>Instala la app <b>Rastreador Trasteo</b> (el mismo APK).</li>
+      <li>Copia estos datos en la app:</li>
+    </ol>
+    <div class="muted">URL de Firebase</div>
+    <div class="copyRow"><input id="mUrl" readonly><button class="small" data-copy="mUrl">Copiar</button></div>
+    <div class="muted" style="margin-top:6px">Clave secreta</div>
+    <div class="copyRow"><input id="mKey" readonly><button class="small" data-copy="mKey">Copiar</button></div>
+    <ol start="3"><li>Escribe un nombre nuevo y pulsa <b>Iniciar rastreo</b>.</li></ol>
+
+    <h4>🍏 iPhone u otro celular (desde el navegador)</h4>
+    <ol>
+      <li>Escanea este código con la cámara del otro celular (o envíale el enlace).</li>
+      <li>Se abrirá esta página ya configurada: ve a <b>Enviar</b>, escribe un nombre y pulsa Iniciar.</li>
+    </ol>
+    <div id="qr"></div>
+    <div class="copyRow"><input id="mLink" readonly><button class="small" data-copy="mLink">Copiar enlace</button></div>
+    <p class="muted">⚠️ Quien tenga este enlace o la clave puede ver las ubicaciones. Compártelo solo con personas de confianza.</p>
+  </div>
+</div>
+<div id="toast" class="hidden"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
-// ---------- Configuración guardada ----------
+"use strict";
+// ================= Utilidades =================
+const $ = id => document.getElementById(id);
 const store = {
-  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} }
 };
 const cfg = () => ({
@@ -115,19 +233,67 @@ const cfg = () => ({
   key: store.get("gps_key", ""),
   interval: Number(store.get("gps_interval", "30"))
 });
-const $ = id => document.getElementById(id);
-const base = () => `${cfg().db}/track/${encodeURIComponent(cfg().key)}`;
+const enc = encodeURIComponent;
+const base = () => `${cfg().db}/track/${enc(cfg().key)}`;
+async function fb(path, opts) {
+  const r = await fetch(`${base()}/${path}`, opts);
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+const slug = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+  .replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "dispositivo";
+const PC = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz";
+function timeKey(t) { let s = ""; for (let i = 0; i < 8; i++) { s = PC.charAt(t % 64) + s; t = Math.floor(t / 64); } return s; }
+function pushId(t) { let s = timeKey(t); for (let i = 0; i < 12; i++) s += PC.charAt(Math.floor(Math.random() * 64)); return s; }
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "style") e.style.cssText = v; else if (k.startsWith("on")) e[k] = v; else if (k === "class") e.className = v; else e[k] = v;
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return "hace segundos";
+  if (m < 60) return `hace ${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `hace ${h} h ${m % 60} min` : `hace ${Math.floor(h / 24)} d`;
+}
+const hhmm = t => new Date(t).toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" });
+const dayTime = t => new Date(t).toLocaleString("es-CO", { weekday: "short", hour: "numeric", minute: "2-digit" });
+function haversine(a, b) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const km = m => m >= 10000 ? `${Math.round(m / 1000)} km` : `${(m / 1000).toFixed(1)} km`;
+let toastT;
+function toast(msg) { $("toast").textContent = msg; $("toast").classList.remove("hidden"); clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.add("hidden"), 3000); }
+const COLORS = ["#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#db2777", "#65a30d"];
+function colorFor(id) { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; }
 
-// ---------- Navegación ----------
+// ================= Configuración por enlace (?db=&k=) =================
+(function importFromLink() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("db") && q.get("k")) {
+    store.set("gps_db", q.get("db")); store.set("gps_key", q.get("k"));
+    history.replaceState(null, "", location.pathname);
+    setTimeout(() => toast("✅ Configuración importada"), 300);
+  }
+})();
+
+// ================= Navegación =================
 function show(view) {
-  ["setup", "track", "viewer"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  if (view !== "setup" && !(cfg().db && cfg().key)) view = "setup";
+  ["viewer", "track", "setup"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   if (view === "viewer") startViewer(); else stopViewer();
 }
-$("navSetup").onclick = () => show("setup");
-$("navTrack").onclick = () => cfg().db ? show("track") : show("setup");
-$("navMap").onclick = () => cfg().db ? show("viewer") : show("setup");
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => show(b.dataset.view));
 
-// ---------- Pantalla de configuración ----------
+// ================= Configuración =================
 $("dbUrl").value = cfg().db;
 $("secretKey").value = cfg().key;
 $("interval").value = String(cfg().interval);
@@ -136,7 +302,7 @@ $("genKey").onclick = () => {
   $("secretKey").value = Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
 };
 $("saveSetup").onclick = async () => {
-  const db = $("dbUrl").value.trim(), key = $("secretKey").value.trim();
+  const db = $("dbUrl").value.trim().replace(/\/+$/, ""), key = $("secretKey").value.trim();
   if (!/^https:\/\//.test(db)) return $("setupMsg").textContent = "La URL debe empezar con https://";
   if (key.length < 16) return $("setupMsg").textContent = "La clave debe tener al menos 16 caracteres.";
   store.set("gps_db", db); store.set("gps_key", key); store.set("gps_interval", $("interval").value);
@@ -144,141 +310,397 @@ $("saveSetup").onclick = async () => {
   try {
     const r = await fetch(`${base()}/ping.json`, { method: "PUT", body: JSON.stringify(Date.now()) });
     $("setupMsg").textContent = r.ok ? "✅ Guardado y conectado." : `⚠️ Firebase respondió ${r.status}. Revisa la URL y las reglas.`;
+    if (r.ok) setTimeout(() => show("viewer"), 700);
   } catch { $("setupMsg").textContent = "⚠️ No se pudo conectar. Revisa la URL."; }
 };
 
-// ---------- Modo rastreo ----------
-let watchId = null, lastSent = 0, lastPos = null, wakeLock = null, sentCount = 0, timer = null;
+// ================= Enviar desde el navegador =================
+let watchId = null, lastSent = 0, lastPos = null, wakeLock = null, sentCount = 0, sendTimer = null, flushing = false;
+let queue = []; try { queue = JSON.parse(store.get("gps_queue", "[]")); } catch { queue = []; }
+$("sendName").value = store.get("gps_name", "");
+const saveQueue = () => store.set("gps_queue", JSON.stringify(queue.slice(-5000)));
 
 async function sendPosition(p) {
-  const point = {
-    lat: p.coords.latitude, lng: p.coords.longitude,
-    acc: Math.round(p.coords.accuracy), spd: p.coords.speed, t: Date.now()
-  };
-  let bat = null;
-  try { if (navigator.getBattery) { const b = await navigator.getBattery(); bat = Math.round(b.level * 100); } } catch {}
-  if (bat !== null) point.bat = bat;
+  lastSent = Date.now();
+  const name = $("sendName").value.trim() || "Navegador";
+  const point = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), t: lastSent, int: cfg().interval, name, src: "web" };
+  if (p.coords.speed != null) point.spd = p.coords.speed;
+  try { if (navigator.getBattery) point.bat = Math.round((await navigator.getBattery()).level * 100); } catch {}
+  queue.push([pushId(lastSent), point]); saveQueue();
+  flushQueue(point);
+}
+async function flushQueue(newest) {
+  if (flushing) return; flushing = true;
+  const dev = `devices/${enc(slug(store.get("gps_name", "") || "Navegador"))}`;
+  let ok = true;
   try {
-    await Promise.all([
-      fetch(`${base()}/last.json`, { method: "PUT", body: JSON.stringify(point) }),
-      fetch(`${base()}/history.json`, { method: "POST", body: JSON.stringify(point) })
-    ]);
-    sentCount++; lastSent = Date.now();
-    renderTrackStats(point, "Enviado");
-  } catch { renderTrackStats(point, "Sin conexión, se reintentará"); }
+    while (queue.length) {
+      const batch = Object.fromEntries(queue.slice(0, 200));
+      const r = await fetch(`${base()}/${dev}/history.json`, { method: "PATCH", body: JSON.stringify(batch) });
+      if (!r.ok) throw 0;
+      sentCount += Math.min(200, queue.length);
+      queue = queue.slice(200); saveQueue();
+    }
+    await fetch(`${base()}/${dev}/last.json`, { method: "PUT", body: JSON.stringify(newest) });
+  } catch { ok = false; }
+  flushing = false;
+  renderTrackStats(newest, ok ? "Enviado" : "Sin conexión: guardado, se reintentará");
 }
-
 function renderTrackStats(pt, state) {
-  $("trackStats").innerHTML = "";
-  const lines = [
-    ["Estado", state],
-    ["Latitud / Longitud", `${pt.lat.toFixed(6)}, ${pt.lng.toFixed(6)}`],
-    ["Precisión", `±${pt.acc} m`],
-    ["Envíos", String(sentCount)],
-    ["Último envío", new Date(pt.t).toLocaleTimeString()]
-  ];
-  if (pt.bat != null) lines.push(["Batería", `${pt.bat}%`]);
-  lines.forEach(([k, v]) => {
-    const div = document.createElement("div");
-    const b = document.createElement("b"); b.textContent = k + ": ";
-    div.append(b, document.createTextNode(v));
-    $("trackStats").append(div);
-  });
+  const lines = [["Estado", state], ["Ubicación", `${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)}`], ["Precisión", `±${pt.acc} m`],
+    ["Enviados", String(sentCount)], ["Pendientes", String(queue.length)], ["Último", hhmm(pt.t)]];
+  if (pt.bat != null) lines.push(["Batería", pt.bat + "%"]);
+  $("trackStats").replaceChildren(...lines.map(([k, v]) => el("div", {}, el("b", { textContent: k + ": " }), v)));
 }
-
-async function keepAwake() {
-  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
-}
+async function keepAwake() { try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => { if (watchId !== null && document.visibilityState === "visible") keepAwake(); });
 
 $("startBtn").onclick = () => {
-  if (!("geolocation" in navigator)) return $("trackStats").textContent = "Este navegador no tiene GPS disponible.";
-  if (location.protocol !== "https:" && location.hostname !== "localhost")
-    return $("trackStats").textContent = "El GPS solo funciona si la página se abre por https://";
+  const name = $("sendName").value.trim();
+  if (!name) return toast("Escribe un nombre para este dispositivo");
+  store.set("gps_name", name);
+  if (!("geolocation" in navigator)) return $("trackStats").textContent = "Este navegador no tiene GPS.";
+  if (location.protocol !== "https:" && location.hostname !== "localhost") return $("trackStats").textContent = "El GPS solo funciona por https://";
   $("trackStats").textContent = "Esperando señal GPS… (acepta el permiso de ubicación)";
   watchId = navigator.geolocation.watchPosition(
-    p => {
-      lastPos = p;
-      if (Date.now() - lastSent >= cfg().interval * 1000) sendPosition(p);
-    },
+    p => { lastPos = p; if (Date.now() - lastSent >= cfg().interval * 1000) sendPosition(p); },
     err => { $("trackStats").textContent = "Error de GPS: " + err.message; },
-    { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 }
-  );
-  // Envía también aunque el celular no se mueva
-  timer = setInterval(() => { if (lastPos && Date.now() - lastSent >= cfg().interval * 1000) sendPosition(lastPos); }, 5000);
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  sendTimer = setInterval(() => { if (lastPos && Date.now() - lastSent >= cfg().interval * 1000) sendPosition(lastPos); }, 5000);
   keepAwake();
-  $("startBtn").classList.add("hidden"); $("stopBtn").classList.remove("hidden");
-  $("trackDot").classList.add("on");
+  $("startBtn").classList.add("hidden"); $("stopBtn").classList.remove("hidden"); $("trackDot").classList.add("on");
 };
 $("stopBtn").onclick = () => {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-  clearInterval(timer); watchId = null;
+  clearInterval(sendTimer); watchId = null;
   try { wakeLock && wakeLock.release(); } catch {}
-  $("startBtn").classList.remove("hidden"); $("stopBtn").classList.add("hidden");
-  $("trackDot").classList.remove("on");
+  $("startBtn").classList.remove("hidden"); $("stopBtn").classList.add("hidden"); $("trackDot").classList.remove("on");
 };
 
-// ---------- Modo mapa ----------
-let map, marker, circle, line, viewerTimer = null, firstFit = true;
+// ================= Mapa =================
+let map, viewerTimer = null, firstFit = true, selected = store.get("gps_sel", null), follow = false;
+let dest = null, destMarker = null, routeLine = null, picking = false;
+let notifyOn = store.get("gps_notify", "0") === "1";
+const devices = {}; // id -> { id, color, last, keys:Set, pts:[], maxT, line, marker, eta, etaAt, etaT, place, placeT, wasOffline, arrived }
 
 function initMap() {
   if (map) return;
-  map = L.map("map").setView([4.6, -74.08], 5);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19, attribution: "© OpenStreetMap"
-  }).addTo(map);
-  line = L.polyline([], { color: "#2563eb", weight: 4, opacity: .7 }).addTo(map);
+  map = L.map("map", { zoomControl: true }).setView([4.6, -74.08], 6);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  map.on("click", e => { if (picking) setDestination({ lat: e.latlng.lat, lng: e.latlng.lng, label: `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}` }); });
+  map.on("dragstart", () => { follow = false; });
 }
 
-async function loadData() {
-  try {
-    const since = Date.now() - Number($("range").value);
-    const [lastR, histR] = await Promise.all([
-      fetch(`${base()}/last.json`),
-      fetch(`${base()}/history.json?orderBy="t"&startAt=${since}`)
-    ]);
-    const last = await lastR.json();
-    const hist = histR.ok ? await histR.json() : null;
-    if (!last || typeof last.lat !== "number") { $("lastInfo").textContent = "Aún no hay ubicaciones. Inicia el rastreo en el celular."; return; }
-
-    const ll = [last.lat, last.lng];
-    if (!marker) { marker = L.marker(ll).addTo(map); circle = L.circle(ll, { radius: last.acc, weight: 1 }).addTo(map); }
-    marker.setLatLng(ll); circle.setLatLng(ll); circle.setRadius(last.acc || 0);
-
-    const pts = hist ? Object.values(hist).filter(p => typeof p.lat === "number").sort((a, b) => a.t - b.t).map(p => [p.lat, p.lng]) : [];
-    line.setLatLngs(pts);
-    if (firstFit) { pts.length > 1 ? map.fitBounds(line.getBounds(), { padding: [30, 30] }) : map.setView(ll, 16); firstFit = false; }
-
-    const mins = Math.round((Date.now() - last.t) / 60000);
-    const ago = mins < 1 ? "hace menos de 1 min" : mins < 60 ? `hace ${mins} min` : `hace ${Math.round(mins / 60)} h`;
-    $("lastInfo").innerHTML = "";
-    const b = document.createElement("b"); b.textContent = "Última ubicación: ";
-    const gm = document.createElement("a");
-    gm.href = `https://www.google.com/maps?q=${last.lat},${last.lng}`; gm.target = "_blank"; gm.rel = "noopener"; gm.textContent = "abrir en Google Maps";
-    $("lastInfo").append(b, document.createTextNode(`${ago} · ±${last.acc} m${last.bat != null ? ` · batería ${last.bat}%` : ""} · `), gm);
-  } catch {
-    $("lastInfo").textContent = "No se pudieron cargar los datos. Revisa la configuración.";
-  }
-}
-
-function startViewer() {
-  initMap(); setTimeout(() => map.invalidateSize(), 50);
-  firstFit = true; loadData();
-  clearInterval(viewerTimer); viewerTimer = setInterval(loadData, 15000);
-}
-function stopViewer() { clearInterval(viewerTimer); }
-$("refreshBtn").onclick = () => { firstFit = true; loadData(); };
-$("range").onchange = () => { firstFit = true; loadData(); };
-
-let clearArmed = false;
-$("clearBtn").onclick = async () => {
-  if (!clearArmed) { clearArmed = true; $("clearMsg").textContent = " Pulsa otra vez para confirmar."; setTimeout(() => { clearArmed = false; $("clearMsg").textContent = ""; }, 4000); return; }
-  clearArmed = false;
-  await fetch(`${base()}/history.json`, { method: "DELETE" });
-  $("clearMsg").textContent = " Historial borrado."; line.setLatLngs([]);
+const isOffline = d => {
+  if (!d.last) return true;
+  const limit = Math.max(3 * (d.last.int || 30) * 1000, 3 * 60 * 1000);
+  return Date.now() - d.last.t > limit;
 };
 
-// ---------- Inicio ----------
+async function loadAll(full) {
+  const since = Date.now() - Number($("range").value);
+  let ids;
+  try { ids = Object.keys(await fb("devices.json?shallow=true") || {}); }
+  catch { $("devList").replaceChildren(el("p", { class: "muted", textContent: "No se pudieron cargar los datos. Revisa la configuración o tu conexión." })); return; }
+
+  for (const id of Object.keys(devices)) if (!ids.includes(id)) removeDeviceLayers(id);
+  try { dest = await fb("destination.json"); } catch {}
+
+  await Promise.all(ids.map(async id => {
+    const d = devices[id] || (devices[id] = { id, color: colorFor(id), keys: new Set(), pts: [], maxT: 0 });
+    if (full) { d.keys.clear(); d.pts = []; d.maxT = 0; }
+    try {
+      const startKey = timeKey(d.maxT ? Math.max(d.maxT, since) : since);
+      const [last, hist] = await Promise.all([
+        fb(`devices/${enc(id)}/last.json`),
+        fb(`devices/${enc(id)}/history.json?orderBy=${enc('"$key"')}&startAt=${enc('"' + startKey + '"')}`)
+      ]);
+      d.last = last && typeof last.lat === "number" ? last : d.last;
+      for (const [k, p] of Object.entries(hist || {})) {
+        if (d.keys.has(k) || typeof p?.lat !== "number") continue;
+        d.keys.add(k); d.pts.push(p); if (p.t > d.maxT) d.maxT = p.t;
+      }
+      d.pts = d.pts.filter(p => p.t >= since).sort((a, b) => a.t - b.t);
+    } catch {}
+  }));
+
+  if (!selected || !devices[selected]) selected = Object.keys(devices).find(id => devices[id].last) || null;
+  drawAll();
+  checkAlerts();
+  updateEtas();
+  renderDevices();
+  renderDest();
+  syncReplay();
+}
+
+function removeDeviceLayers(id) {
+  const d = devices[id]; if (!d) return;
+  d.line && d.line.remove(); d.marker && d.marker.remove();
+  delete devices[id];
+}
+
+function drawAll() {
+  const bounds = [];
+  for (const d of Object.values(devices)) {
+    const latlngs = d.pts.map(p => [p.lat, p.lng]);
+    if (!d.line) d.line = L.polyline([], { color: d.color, weight: 4, opacity: .75 }).addTo(map);
+    d.line.setLatLngs(latlngs);
+    if (d.last) {
+      const ll = [d.last.lat, d.last.lng];
+      if (!d.marker) {
+        d.marker = L.circleMarker(ll, { radius: 9, color: "#fff", weight: 3, fillColor: d.color, fillOpacity: 1 }).addTo(map);
+        d.marker.on("click", () => select(d.id));
+      }
+      d.marker.setLatLng(ll);
+      d.marker.setStyle({ fillColor: isOffline(d) ? "#9ca3af" : d.color });
+      d.marker.bindTooltip(d.last.name || d.id, { direction: "top", offset: [0, -8] });
+      bounds.push(ll, ...latlngs);
+    }
+  }
+  if (dest) {
+    if (!destMarker) destMarker = L.marker([dest.lat, dest.lng], { title: "Destino", icon: L.divIcon({ className: "", html: '<div style="font-size:30px;line-height:30px">🏁</div>', iconSize: [30, 30], iconAnchor: [6, 28] }) }).addTo(map);
+    destMarker.setLatLng([dest.lat, dest.lng]).bindTooltip("🏁 " + (dest.label || "Destino"));
+    bounds.push([dest.lat, dest.lng]);
+  } else if (destMarker) { destMarker.remove(); destMarker = null; }
+
+  if (firstFit && bounds.length) {
+    bounds.length > 1 ? map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 }) : map.setView(bounds[0], 15);
+    firstFit = false;
+  }
+  const s = devices[selected];
+  if (follow && s && s.last && !replay.active) map.panTo([s.last.lat, s.last.lng]);
+}
+
+function select(id) {
+  selected = id; store.set("gps_sel", id);
+  stopReplay(); renderDevices(); syncReplay(); drawRoute();
+}
+
+// ---------- Tarjetas de dispositivos ----------
+function renderDevices() {
+  const ids = Object.keys(devices);
+  if (!ids.length) {
+    $("devList").replaceChildren(el("p", { class: "muted", textContent: "Aún no hay dispositivos. Inicia el rastreo en la app del celular o pulsa «＋ Agregar»." }));
+    return;
+  }
+  $("devList").replaceChildren(...ids.sort().map(id => {
+    const d = devices[id], L0 = d.last;
+    const off = isOffline(d);
+    const name = el("div", { class: "name" }, el("span", { class: "swatch", style: `background:${d.color}` }), (L0 && L0.name) || id,
+      el("span", { class: "badge " + (off ? "off" : "on"), textContent: !L0 ? "Sin datos" : off ? "Sin señal" : "En línea" }));
+    const meta = el("div", { class: "meta" });
+    if (L0) {
+      const parts = [`Último reporte ${ago(L0.t)}`];
+      if (L0.spd != null && !off) parts.push(`${Math.round(L0.spd * 3.6)} km/h`);
+      if (L0.bat != null && L0.bat >= 0) parts.push(`🔋 ${L0.bat}%`);
+      parts.push(`±${L0.acc} m`);
+      meta.textContent = parts.join(" · ");
+    }
+    const eta = el("div", { class: "eta" });
+    if (dest && L0) {
+      if (d.arrived) eta.textContent = "✅ Llegó al destino";
+      else if (d.eta) eta.textContent = `🏁 Faltan ${km(d.eta.dist)} · llegada aprox. ${hhmm(Date.now() + d.eta.dur * 1000)}${d.eta.approx ? " (estimado en línea recta)" : ""}`;
+      else eta.textContent = "🏁 Calculando llegada…";
+    }
+    const gm = el("a", { href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
+    const followBtn = el("button", { class: "small", textContent: follow ? "📌 Siguiendo" : "📌 Seguir", onclick: e => { e.stopPropagation(); follow = !follow; if (follow && L0) map.setView([L0.lat, L0.lng], Math.max(map.getZoom(), 14)); renderDevices(); } });
+    const zoomBtn = el("button", { class: "small", textContent: "🔍 Ver", onclick: e => { e.stopPropagation(); if (L0) map.setView([L0.lat, L0.lng], 15); } });
+    const clearBtn = confirmBtn("Borrar recorrido", async () => { await fetch(`${base()}/devices/${enc(id)}/history.json`, { method: "DELETE" }); toast("Recorrido borrado"); loadAll(true); });
+    const delBtn = confirmBtn("Eliminar", async () => { await fetch(`${base()}/devices/${enc(id)}.json`, { method: "DELETE" }); removeDeviceLayers(id); toast("Dispositivo eliminado"); loadAll(true); });
+    const actions = el("div", { class: "actions" }, zoomBtn, followBtn, el("button", { class: "small" }, gm), clearBtn, delBtn);
+    const card = el("div", { class: "dev" + (id === selected ? " sel" : ""), onclick: () => select(id) }, name, meta, eta, actions);
+    return card;
+  }));
+}
+function confirmBtn(label, action) {
+  let armed = false;
+  const b = el("button", { class: "small danger", textContent: label });
+  b.onclick = e => {
+    e.stopPropagation();
+    if (!armed) { armed = true; b.textContent = "¿Seguro? Toca otra vez"; setTimeout(() => { armed = false; b.textContent = label; }, 4000); return; }
+    action();
+  };
+  return b;
+}
+
+// ---------- Avisos de "sin señal" y llegada ----------
+async function checkAlerts() {
+  const box = [];
+  for (const d of Object.values(devices)) {
+    if (!d.last) continue;
+    const name = d.last.name || d.id;
+    if (isOffline(d)) {
+      if (d.placeT !== d.last.t) { d.placeT = d.last.t; d.place = null; reverseGeocode(d); }
+      const where = d.place ? ` cerca de ${d.place}` : "";
+      const a = el("div", { class: "alert bad" }, el("b", { textContent: `⚠️ ${name}: sin señal ${ago(d.last.t).replace("hace ", "desde hace ")}` }),
+        el("br"), `Última posición${where} (${dayTime(d.last.t)}). Las ubicaciones se guardan en el celular y aparecerán cuando vuelva la señal.`);
+      box.push(a);
+      if (!d.wasOffline && d.wasOffline !== undefined) notify(`${name} perdió la señal`, `Última posición ${ago(d.last.t)}${where}`);
+      d.wasOffline = true;
+    } else {
+      if (d.wasOffline) notify(`${name} volvió a tener señal`, "El recorrido se está actualizando.");
+      d.wasOffline = false;
+    }
+    if (d.arrived) box.push(el("div", { class: "alert good", textContent: `✅ ${name} llegó al destino (${ago(d.arrivedAt || d.last.t)}).` }));
+  }
+  $("alerts").replaceChildren(...box);
+}
+async function reverseGeocode(d) {
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=12&accept-language=es&lat=${d.last.lat}&lon=${d.last.lng}`);
+    const j = await r.json(); const a = j.address || {};
+    const place = [a.city || a.town || a.village || a.municipality || a.county, a.state].filter(Boolean).join(", ");
+    if (place) { d.place = place; checkAlerts(); }
+  } catch {}
+}
+function notify(title, body) {
+  if (!notifyOn) return;
+  try { if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body }); } catch {}
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch {}
+  toast(title);
+}
+function renderNotifyBtn() { $("notifyBtn").textContent = notifyOn ? "🔔 Avisos activos" : "🔕 Avisos"; }
+$("notifyBtn").onclick = async () => {
+  if (!notifyOn && "Notification" in window && Notification.permission === "default") { try { await Notification.requestPermission(); } catch {} }
+  notifyOn = !notifyOn; store.set("gps_notify", notifyOn ? "1" : "0"); renderNotifyBtn();
+  toast(notifyOn ? "Te avisaré si un dispositivo pierde señal o llega (con esta página abierta)" : "Avisos desactivados");
+};
+renderNotifyBtn();
+
+// ---------- Destino y hora de llegada ----------
+async function updateEtas() {
+  for (const d of Object.values(devices)) {
+    if (!dest || !d.last) { d.eta = null; d.arrived = false; continue; }
+    const straight = haversine(d.last, dest);
+    if (straight < 300) { if (!d.arrived) { d.arrived = true; d.arrivedAt = d.last.t; notify(`${d.last.name || d.id} llegó al destino`, dest.label || ""); } continue; }
+    d.arrived = false;
+    if (d.etaT === d.last.t && d.etaDest === dest.lat + "," + dest.lng) continue;
+    if (d.etaAt && Date.now() - d.etaAt < 60000) continue;
+    d.etaAt = Date.now(); d.etaT = d.last.t; d.etaDest = dest.lat + "," + dest.lng;
+    try {
+      const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${d.last.lng},${d.last.lat};${dest.lng},${dest.lat}?overview=simplified&geometries=geojson`);
+      const j = await r.json();
+      const rt = j.routes && j.routes[0];
+      if (!rt) throw 0;
+      // Un camión de trasteo va más lento que un carro: se ajusta la duración un 25 %
+      d.eta = { dist: rt.distance, dur: rt.duration * 1.25, geo: rt.geometry.coordinates.map(([x, y]) => [y, x]) };
+    } catch {
+      d.eta = { dist: straight * 1.3, dur: (straight * 1.3) / (45 / 3.6), approx: true, geo: null };
+    }
+  }
+  renderDevices(); drawRoute();
+}
+function drawRoute() {
+  const d = devices[selected];
+  if (routeLine) { routeLine.remove(); routeLine = null; }
+  if (dest && d && d.eta && d.eta.geo && !d.arrived) routeLine = L.polyline(d.eta.geo, { color: d.color, weight: 3, dashArray: "6 8", opacity: .8 }).addTo(map);
+}
+function renderDest() {
+  $("destClear").classList.toggle("hidden", !dest);
+  $("destInfo").textContent = dest ? `🏁 ${dest.label}` : "Sin destino. Búscalo o márcalo en el mapa para ver distancia y hora de llegada.";
+  $("destInfo").className = dest ? "" : "muted";
+}
+async function setDestination(dst) {
+  picking = false; $("pickHint").classList.add("hidden"); $("destResults").replaceChildren();
+  dest = dst;
+  try { await fetch(`${base()}/destination.json`, { method: dst ? "PUT" : "DELETE", body: dst ? JSON.stringify(dst) : undefined }); } catch { toast("No se pudo guardar el destino"); }
+  for (const d of Object.values(devices)) { d.etaAt = 0; d.etaT = null; d.eta = null; d.arrived = false; }
+  renderDest(); drawAll(); updateEtas(); checkAlerts();
+  if (dst) map.setView([dst.lat, dst.lng], Math.max(map.getZoom(), 12));
+}
+$("destPick").onclick = () => { picking = !picking; $("pickHint").classList.toggle("hidden", !picking); if (picking && window.innerWidth < 800) window.scrollTo({ top: 0, behavior: "smooth" }); };
+$("destClear").onclick = () => setDestination(null);
+async function searchDest() {
+  const q = $("destQuery").value.trim(); if (!q) return;
+  $("destResults").replaceChildren(el("p", { class: "muted", textContent: "Buscando…" }));
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=es&q=${enc(q)}`);
+    const list = await r.json();
+    if (!list.length) return $("destResults").replaceChildren(el("p", { class: "muted", textContent: "Sin resultados. Prueba con «barrio, ciudad» o márcalo en el mapa." }));
+    $("destResults").replaceChildren(...list.map(x => el("button", { textContent: x.display_name, onclick: () => {
+      const short = x.display_name.split(",").slice(0, 3).join(",");
+      setDestination({ lat: Number(x.lat), lng: Number(x.lon), label: short });
+    } })));
+  } catch { $("destResults").replaceChildren(el("p", { class: "muted", textContent: "No se pudo buscar. Márcalo en el mapa." })); }
+}
+$("destSearch").onclick = searchDest;
+$("destQuery").addEventListener("keydown", e => { if (e.key === "Enter") searchDest(); });
+
+// ---------- Repetir recorrido ----------
+const replay = { active: false, playing: false, timer: null, marker: null };
+function syncReplay() {
+  const d = devices[selected];
+  const has = d && d.pts.length > 1;
+  $("replayEmpty").classList.toggle("hidden", has);
+  $("replayBox").classList.toggle("hidden", !has);
+  if (!has) { stopReplay(); return; }
+  const s = $("replaySlider"), wasEnd = Number(s.value) >= Number(s.max);
+  s.max = String(d.pts.length - 1);
+  if (!replay.active || wasEnd && !replay.playing) s.value = s.max;
+  if (!replay.active) $("replayInfo").textContent = `${d.pts.length} puntos desde ${dayTime(d.pts[0].t)}. Mueve la barra o pulsa Reproducir.`;
+  else showReplayPoint();
+}
+function showReplayPoint() {
+  const d = devices[selected]; if (!d || !d.pts.length) return;
+  const i = Math.min(Number($("replaySlider").value), d.pts.length - 1), p = d.pts[i];
+  replay.active = true;
+  if (!replay.marker) replay.marker = L.circleMarker([p.lat, p.lng], { radius: 10, color: d.color, weight: 4, fillColor: "#fff", fillOpacity: 1 }).addTo(map);
+  replay.marker.setLatLng([p.lat, p.lng]).setStyle({ color: d.color });
+  if (!map.getBounds().pad(-0.15).contains([p.lat, p.lng])) map.panTo([p.lat, p.lng]);
+  const parts = [`🕒 ${dayTime(p.t)}`];
+  if (p.spd != null) parts.push(`${Math.round(p.spd * 3.6)} km/h`);
+  if (p.bat != null && p.bat >= 0) parts.push(`🔋 ${p.bat}%`);
+  const next = d.pts[i + 1];
+  if (next && next.t - p.t > 10 * 60000) parts.push(`⏸ detenido o sin señal ${Math.round((next.t - p.t) / 60000)} min`);
+  $("replayInfo").textContent = parts.join(" · ");
+}
+function stopReplay() {
+  clearInterval(replay.timer); replay.playing = false; replay.active = false;
+  if (replay.marker) { replay.marker.remove(); replay.marker = null; }
+  $("replayPlay").textContent = "▶ Reproducir";
+}
+$("replaySlider").oninput = () => { follow = false; showReplayPoint(); };
+$("replayPlay").onclick = () => {
+  const d = devices[selected]; if (!d) return;
+  if (replay.playing) { clearInterval(replay.timer); replay.playing = false; $("replayPlay").textContent = "▶ Reproducir"; return; }
+  const s = $("replaySlider");
+  if (Number(s.value) >= Number(s.max)) s.value = "0";
+  replay.playing = true; follow = false; $("replayPlay").textContent = "⏸ Pausa";
+  replay.timer = setInterval(() => {
+    const step = Number($("replaySpeed").value);
+    const v = Math.min(Number(s.value) + step, Number(s.max));
+    s.value = String(v); showReplayPoint();
+    if (v >= Number(s.max)) { clearInterval(replay.timer); replay.playing = false; $("replayPlay").textContent = "▶ Reproducir"; }
+  }, 150);
+};
+$("replayExit").onclick = () => { stopReplay(); syncReplay(); };
+
+// ---------- Ciclo del visor ----------
+function startViewer() {
+  initMap(); setTimeout(() => map.invalidateSize(), 60);
+  loadAll(true);
+  clearInterval(viewerTimer); viewerTimer = setInterval(() => loadAll(false), 15000);
+}
+function stopViewer() { clearInterval(viewerTimer); }
+$("range").onchange = () => { firstFit = true; stopReplay(); loadAll(true); };
+
+// ---------- Modal agregar dispositivo ----------
+$("addDevBtn").onclick = () => {
+  const link = `${location.origin}${location.pathname}?db=${enc(cfg().db)}&k=${enc(cfg().key)}`;
+  $("mUrl").value = cfg().db; $("mKey").value = cfg().key; $("mLink").value = link;
+  $("qr").replaceChildren();
+  try { new QRCode($("qr"), { text: link, width: 190, height: 190 }); } catch { $("qr").classList.add("hidden"); }
+  $("addModal").classList.remove("hidden");
+};
+$("closeModal").onclick = () => $("addModal").classList.add("hidden");
+$("addModal").onclick = e => { if (e.target === $("addModal")) $("addModal").classList.add("hidden"); };
+document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
+  const input = $(b.dataset.copy);
+  try { await navigator.clipboard.writeText(input.value); toast("Copiado ✅"); }
+  catch { input.select(); toast("Selecciónalo y cópialo manualmente"); }
+});
+
+// ================= Inicio =================
 show(cfg().db && cfg().key ? "viewer" : "setup");
 </script>
 </body>
