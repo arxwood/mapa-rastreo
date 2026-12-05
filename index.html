@@ -125,6 +125,11 @@
       <div id="snapStatus" class="muted" style="margin-top:4px"></div>
     </div>
 
+    <div class="card">
+      <h3>Calidad de la señal GPS</h3>
+      <div id="qualBody" class="muted">Selecciona un dispositivo.</div>
+    </div>
+
     <div class="card" id="sumCard">
       <h3 id="sumTitle">Resumen del viaje</h3>
       <div id="sumBody" class="muted">Selecciona un dispositivo.</div>
@@ -538,6 +543,10 @@ async function osrmRoute(chunk) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function snapChunk(chunk) {
+  // En ciudad, un punto con ±50 m puede caer en la calle paralela y la ruta "da la vuelta a la manzana".
+  // Por eso solo se usan como guía los puntos precisos (si hay suficientes).
+  const precise = chunk.filter(p => (p.acc ?? 10) <= 35);
+  if (precise.length >= 2 && precise.length >= chunk.length * 0.5) chunk = precise;
   let res = await osrmRoute(chunk);
   if (!res) return null;
   // Puntos que quedaron lejos de cualquier carretera = error del GPS: se quitan y se recalcula.
@@ -556,7 +565,13 @@ async function snapChunk(chunk) {
     const straight = haversine(a, b);
     // Ruta posible si se pudo recorrer en ese tiempo (máx. ~120 km/h).
     // Tras un corte de señal largo, además no debe ser un desvío enorme.
-    const plausible = leg.distance / dt <= 33 && (dt <= 600 || leg.distance <= straight * 3 + 1500);
+    let plausible = leg.distance / dt <= 33 && (dt <= 600 || leg.distance <= straight * 3 + 1500);
+    // Si el GPS informó la velocidad, la ruta no puede ser mucho más larga de lo que alcanzó a recorrer.
+    // Esto descarta las "vueltas a la manzana" en ciudad sin afectar las curvas de carretera.
+    if (plausible && a.spd != null && b.spd != null && dt <= 600) {
+      const expected = ((a.spd + b.spd) / 2) * dt;
+      plausible = leg.distance <= Math.max(straight * 1.3 + 60, expected * 1.5 + 60);
+    }
     if (plausible) {
       for (const st of leg.steps) for (const [x, y] of st.geometry.coordinates) out.push([y, x]);
       ok++;
@@ -704,7 +719,52 @@ function animateTruck(d, ll, hd) {
 }
 
 // ---------- Resumen del viaje ----------
+// ---------- Diagnóstico: ¿el problema es el GPS del celular o el ajuste del mapa? ----------
+function median(a) { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; }
+function renderQuality() {
+  const d = devices[selected];
+  const all = d ? d.pts || [] : [];
+  // Se mira la última hora (estado actual); si hay pocos datos, todo el periodo
+  let pts = all.filter(p => p.t >= Date.now() - 3600000);
+  let scope = "última hora";
+  if (pts.length < 5) { pts = all; scope = "periodo elegido"; }
+  if (pts.length < 3) { $("qualBody").replaceChildren(el("span", { class: "muted", textContent: "Aún no hay suficientes datos." })); return; }
+  const accs = pts.map(p => p.acc).filter(a => a != null);
+  const acc = median(accs) ?? 0;
+  const bad = accs.filter(a => a > 50).length / Math.max(1, accs.length);
+  const withSrc = pts.filter(p => p.src);
+  const net = withSrc.filter(p => p.src === "network").length / Math.max(1, withSrc.length);
+  const gaps = []; for (let i = 1; i < pts.length; i++) gaps.push((pts[i].t - pts[i - 1].t) / 1000);
+  const every = median(gaps);
+  const pct = x => `${Math.round(x * 100)} %`;
+  let icon, verdict, tips = [];
+  if (net > 0.4) {
+    icon = "🔴"; verdict = `El celular está usando ubicación por antenas/Wi-Fi en vez del GPS (${pct(net)} de los puntos). Por eso los puntos saltan entre calles.`;
+    tips = ["El celular no está «viendo el cielo»: ponlo cerca del parabrisas o una ventana, no en guantera, bolsillo, maletero ni dentro de cajas.",
+            "En Ajustes → Ubicación, activa «Precisión de ubicación de Google» / «Ubicación precisa».",
+            "Desactiva el ahorro de batería del celular."];
+  } else if (acc > 30 || bad > 0.3) {
+    icon = "🟠"; verdict = `GPS débil: precisión típica de ±${Math.round(acc)} m (${pct(bad)} de los puntos con más de ±50 m). En ciudad, entre edificios, un punto puede caer en la calle de al lado.`;
+    tips = ["Ubica el celular donde vea el cielo (tablero o parabrisas). Dentro de un furgón de metal la señal es mucho peor.",
+            "Los puntos imprecisos ya se descartan para el ajuste a la carretera; si aún ves desvíos, desactiva el ajuste para ver los puntos reales."];
+  } else {
+    icon = "🟢"; verdict = `GPS bueno: precisión típica de ±${Math.round(acc)} m. El celular y la app están funcionando bien.`;
+    tips = ["Si ves un tramo raro, es del ajuste a la carretera (calles de un solo sentido en ciudad). Desactiva «Ajustar el recorrido a la carretera» para comparar con los puntos reales."];
+  }
+  if (every && every > 90) tips.push(`Los puntos llegan cada ~${Math.round(every)} s; con más frecuencia (10–15 s) el recorrido en ciudad sale más fiel.`);
+  const tile = (v, l) => el("div", { class: "stat" }, el("div", { class: "v", textContent: v }), el("div", { class: "l", textContent: l }));
+  $("qualBody").replaceChildren(
+    el("div", { style: "font-size:14px;margin-bottom:8px" }, el("b", { textContent: icon + " " }), verdict),
+    el("div", { class: "stats3" },
+      tile(`±${Math.round(acc)} m`, "Precisión típica"),
+      tile(withSrc.length ? pct(1 - net) : "—", "Puntos por GPS"),
+      tile(every ? `${Math.round(every)} s` : "—", "Cada cuánto llega")),
+    el("ul", { style: "margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--muted)" }, ...tips.map(t => el("li", { textContent: t }))),
+    el("div", { class: "muted", style: "margin-top:6px", textContent: `Basado en ${pts.length} puntos (${scope}).` }));
+}
+
 function renderSummary() {
+  renderQuality();
   const d = devices[selected];
   const pts = d ? (d.pts || []).filter(p => p.acc == null || p.acc <= 75) : [];
   $("sumTitle").textContent = d ? `Resumen del viaje · ${(d.last && d.last.name) || d.id}` : "Resumen del viaje";
