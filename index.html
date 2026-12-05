@@ -99,6 +99,9 @@
   .ev .ic { flex:none; width:20px; text-align:center; }
   .ev .who { font-weight:600; }
   .evDay { font-size:12px; font-weight:600; color:var(--muted); margin:10px 0 2px; }
+  .prog { height:6px; background:var(--border); border-radius:3px; margin-top:6px; overflow:hidden; }
+  .prog i { display:block; height:100%; border-radius:3px; }
+  .planTag { font-size:13px; margin-top:4px; }
   .mapHint { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 14px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); }
 </style>
 <section id="viewer" class="hidden">
@@ -123,6 +126,7 @@
       </div>
       <label class="checkRow"><input type="checkbox" id="snapChk"> Ajustar el recorrido a la carretera</label>
       <div id="snapStatus" class="muted" style="margin-top:4px"></div>
+      <label class="checkRow"><input type="checkbox" id="rawChk"> Mostrar los puntos tal como llegan</label>
     </div>
 
     <div class="card">
@@ -683,11 +687,15 @@ function renderSnapStatus() {
 
 function removeDeviceLayers(id) {
   const d = devices[id]; if (!d) return;
-  d.line && d.line.remove(); d.marker && d.marker.remove();
+  d.line && d.line.remove(); d.marker && d.marker.remove(); d.accCircle && d.accCircle.remove();
   delete devices[id];
 }
 
+let showRaw = store.get("gps_raw", "0") === "1", rawLayer = null;
+$("rawChk").checked = showRaw;
+$("rawChk").onchange = () => { showRaw = $("rawChk").checked; store.set("gps_raw", showRaw ? "1" : "0"); drawAll(); };
 function drawAll() {
+  if (!rawLayer) rawLayer = L.layerGroup().addTo(map);
   const bounds = [];
   for (const d of Object.values(devices)) {
     const latlngs = (snapOn && d.snapped) || spikeFilter(d.clean).map(p => [p.lat, p.lng]);
@@ -704,10 +712,18 @@ function drawAll() {
       }
       styleTruck(d);
       animateTruck(d, ll, hd);
+      // Círculo de "zona probable" cuando la ubicación es imprecisa
+      if (d.last.acc > 30 && !isOffline(d)) {
+        if (!d.accCircle) d.accCircle = L.circle([d.last.lat, d.last.lng], { radius: d.last.acc, color: d.color, weight: 1, opacity: .5, fillOpacity: .08, interactive: false }).addTo(map);
+        d.accCircle.setLatLng([d.last.lat, d.last.lng]).setRadius(d.last.acc).setStyle({ color: d.color });
+      } else if (d.accCircle) { d.accCircle.remove(); d.accCircle = null; }
       d.marker.setTooltipContent(d.last.name || d.id);
       bounds.push(ll, ...latlngs);
     }
   }
+  rawLayer.clearLayers();
+  if (showRaw) for (const d of Object.values(devices)) for (const p of d.pts.slice(-500))
+    L.circleMarker([p.lat, p.lng], { radius: 3, color: d.color, weight: 1, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(rawLayer);
   if (dest) {
     if (!destMarker) destMarker = L.marker([dest.lat, dest.lng], { title: "Destino", icon: L.divIcon({ className: "", html: '<div style="font-size:30px;line-height:30px">🏁</div>', iconSize: [30, 30], iconAnchor: [6, 28] }) }).addTo(map);
     destMarker.setLatLng([dest.lat, dest.lng]).bindTooltip("🏁 " + (dest.label || "Destino"));
@@ -741,6 +757,7 @@ function bearing(a, b) {
 }
 // Dirección de avance: desde un punto anterior a más de 20 m hasta el último
 function truckPos(d) {
+  if (snapOn && d.planState && d.planState.on && d.planState.noisy && d.last && d.planState.t === d.last.t) return d.planState.ll;
   if (snapOn && d.snapEnd && d.last && d.snapEnd.t === d.last.t) return d.snapEnd.ll;
   return [d.last.lat, d.last.lng];
 }
@@ -748,6 +765,7 @@ function headingOf(d) {
   const pts = d.clean || [];
   const last = d.last;
   if (!last) return d.heading || 0;
+  if (snapOn && d.planState && d.planState.on && d.planState.noisy && d.planState.t === last.t) return (d.heading = d.planState.heading);
   // Con recorrido ajustado, la dirección sale de la vía (mucho más estable que los puntos crudos)
   if (snapOn && d.snapped && d.snapEnd && d.snapEnd.t === last.t) {
     const g = d.snapped, e = { lat: g[g.length - 1][0], lng: g[g.length - 1][1] };
@@ -818,7 +836,8 @@ function renderQuality() {
     icon = "🔴"; verdict = `El celular está usando ubicación por antenas/Wi-Fi en vez del GPS (${pct(net)} de los puntos). Por eso los puntos saltan entre calles.`;
     tips = ["El celular no está «viendo el cielo»: ponlo cerca del parabrisas o una ventana, no en guantera, bolsillo, maletero ni dentro de cajas.",
             "En Ajustes → Ubicación, activa «Precisión de ubicación de Google» / «Ubicación precisa».",
-            "Desactiva el ahorro de batería del celular."];
+            "Desactiva el ahorro de batería del celular.",
+            dest ? "Si no puedes mover el celular: la página ya ubica el camión sobre la ruta prevista hacia el destino." : "Si no puedes mover el celular: fija el destino y la página ubicará el camión sobre la ruta prevista."];
   } else if (acc > 30 || bad > 0.3) {
     icon = "🟠"; verdict = `GPS débil: precisión típica de ±${Math.round(acc)} m (${pct(bad)} de los puntos con más de ±50 m). En ciudad, entre edificios, un punto puede caer en la calle de al lado.`;
     tips = ["Ubica el celular donde vea el cielo (tablero o parabrisas). Dentro de un furgón de metal la señal es mucho peor.",
@@ -929,9 +948,9 @@ function renderPeek() {
   if (!d || !d.last) { $("sheetPeek").textContent = "Desliza hacia arriba para ver dispositivos y eventos"; return; }
   const off = isOffline(d);
   const parts = [off ? `sin señal ${ago(d.last.t)}` : "en línea"];
-  if (!off && d.last.spd != null) parts.push(`${Math.round(d.last.spd * 3.6)} km/h`);
+  const sp = speedText(d, off); if (sp) parts.push(sp);
   if (dest && d.arrived) parts.push("llegó ✅");
-  else if (dest && d.eta) parts.push(`faltan ${km(d.eta.dist)} · llega ${hhmm(Date.now() + d.eta.dur * 1000)}`);
+  else if (dest && d.eta) parts.push(`${d.planState && d.planState.on ? Math.round(d.planState.pct * 100) + " % · " : ""}faltan ${km(d.eta.dist)} · llega ${hhmm(Date.now() + d.eta.dur * 1000)}`);
   $("sheetPeek").replaceChildren(el("span", { style: `color:${d.color}`, textContent: "● " }), el("b", { textContent: d.last.name || d.id }), " · " + parts.join(" · "));
 }
 
@@ -958,7 +977,7 @@ function renderDevices() {
     const meta = el("div", { class: "meta" });
     if (L0) {
       const parts = [`Último reporte ${ago(L0.t)}`];
-      if (L0.spd != null && !off) parts.push(`${Math.round(L0.spd * 3.6)} km/h`);
+      const sp = speedText(d, off); if (sp) parts.push(sp);
       if (L0.bat != null && L0.bat >= 0) parts.push(`🔋 ${L0.bat}%`);
       parts.push(`±${L0.acc} m`);
       meta.textContent = parts.join(" · ");
@@ -968,6 +987,13 @@ function renderDevices() {
       if (d.arrived) eta.textContent = "✅ Llegó al destino";
       else if (d.eta) eta.textContent = `🏁 Faltan ${km(d.eta.dist)} · llegada aprox. ${hhmm(Date.now() + d.eta.dur * 1000)}${d.eta.approx ? " (estimado en línea recta)" : ""}`;
       else eta.textContent = "🏁 Calculando llegada…";
+      const ps = d.planState;
+      if (ps && ps.on) {
+        eta.append(el("div", { class: "planTag", textContent: `🛣️ En la ruta prevista · ${Math.round(ps.pct * 100)} % del camino` }),
+          el("div", { class: "prog" }, el("i", { style: `width:${Math.round(ps.pct * 100)}%;background:${d.color}` })));
+      } else if (ps && !ps.on) {
+        eta.append(el("div", { class: "planTag", style: "color:var(--warn)", textContent: `⚠️ Fuera de la ruta prevista (a ${km(ps.dist)}) desde las ${hhmm(ps.since)}` }));
+      }
     }
     const gm = el("a", { class: "btn", href: L0 ? `https://www.google.com/maps?q=${L0.lat},${L0.lng}` : "#", target: "_blank", rel: "noopener", textContent: "Google Maps" });
     const followBtn = el("button", { class: "small", textContent: follow ? "📌 Siguiendo" : "📌 Seguir", onclick: e => { e.stopPropagation(); follow = !follow; if (follow && L0) map.setView([L0.lat, L0.lng], Math.max(map.getZoom(), 14)); renderDevices(); } });
@@ -1008,6 +1034,12 @@ async function checkAlerts() {
       if (d.wasOffline) notify(`${name} volvió a tener señal`, "El recorrido se está actualizando.");
       d.wasOffline = false;
     }
+    const ps = d.planState;
+    if (dest && ps && !ps.on && !isOffline(d) && ps.t - ps.since >= 5 * 60000) {
+      box.push(el("div", { class: "alert bad" }, el("b", { textContent: `🔀 ${name}: fuera de la ruta prevista` }), el("br"),
+        `Desde las ${hhmm(ps.since)}, a unos ${km(ps.dist)} de la ruta. Si sigue por otro camino más de 10 min, la ruta se recalcula desde donde va.`));
+      if (!d.offNotified) { d.offNotified = true; notify(`${name} se salió de la ruta prevista`, `A unos ${km(ps.dist)} de la ruta`); }
+    } else if (ps && ps.on) d.offNotified = false;
     if (d.arrived) box.push(el("div", { class: "alert good", textContent: `✅ ${name} llegó al destino (${ago(d.arrivedAt || d.last.t)}).` }));
   }
   $("alerts").replaceChildren(...box);
@@ -1034,13 +1066,118 @@ $("notifyBtn").onclick = async () => {
 };
 renderNotifyBtn();
 
+// ---------- Ruta prevista hacia el destino ----------
+// Con ubicación por antenas (±100 m o más), los puntos no sirven para dibujar la calle exacta,
+// pero sí para saber EN QUÉ PARTE de la ruta va el camión. Se calcula la ruta esperada
+// desde el inicio hasta el destino y cada punto se "proyecta" sobre ella.
+async function ensurePlan(d) {
+  if (!dest || !d.clean || !d.clean.length) { d.plan = null; return; }
+  const key = `${dest.lat},${dest.lng}`;
+  if (d.plan && d.plan.key === key) return;
+  if (d.planTriedKey === key && Date.now() - d.planTriedAt < 120000) return;
+  d.planTriedKey = key; d.planTriedAt = Date.now();
+  const o = d.planOrigin || d.clean[0];
+  try {
+    const r = await fetch(`${OSRM}${o.lng},${o.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`);
+    const j = await r.json();
+    const rt = j.code === "Ok" && j.routes && j.routes[0];
+    if (!rt) return;
+    const c = rt.geometry.coordinates.map(([x, y]) => [y, x]);
+    const cum = [0];
+    for (let i = 1; i < c.length; i++) cum.push(cum[i - 1] + haversine({ lat: c[i - 1][0], lng: c[i - 1][1] }, { lat: c[i][0], lng: c[i][1] }));
+    d.plan = { key, c, cum, total: cum[cum.length - 1] || 1, dur: rt.duration };
+    d.planProg = null; d.progHist = []; d.offSince = null;
+  } catch {}
+}
+function projectOnPlan(plan, p) {
+  const kx = Math.cos(p.lat * Math.PI / 180) * 111320, ky = 110540, c = plan.c;
+  let best = { dist: Infinity, along: 0 };
+  for (let i = 0; i < c.length - 1; i++) {
+    const ax = (c[i][1] - p.lng) * kx, ay = (c[i][0] - p.lat) * ky;
+    const dx = (c[i + 1][1] - c[i][1]) * kx, dy = (c[i + 1][0] - c[i][0]) * ky, L2 = dx * dx + dy * dy;
+    const t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+    const dist = Math.hypot(ax + t * dx, ay + t * dy);
+    if (dist < best.dist) best = { dist, along: plan.cum[i] + t * (plan.cum[i + 1] - plan.cum[i]) };
+  }
+  return best;
+}
+function pointAt(plan, along) {
+  const { c, cum } = plan;
+  along = Math.max(0, Math.min(plan.total, along));
+  let lo = 0, hi = cum.length - 2;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cum[mid] <= along) lo = mid; else hi = mid - 1; }
+  const i = lo, segL = (cum[i + 1] - cum[i]) || 1, t = (along - cum[i]) / segL;
+  return {
+    ll: [c[i][0] + (c[i + 1][0] - c[i][0]) * t, c[i][1] + (c[i + 1][1] - c[i][1]) * t],
+    heading: bearing({ lat: c[i][0], lng: c[i][1] }, { lat: c[i + 1][0], lng: c[i + 1][1] }), i
+  };
+}
+function computePlanState(d) {
+  if (!d.plan || !d.clean || !d.clean.length) { d.planState = null; return; }
+  const lastT = d.clean[d.clean.length - 1].t;
+  const recent = d.clean.filter(p => p.t >= lastT - 10 * 60000).slice(-12);
+  const pr = recent.map(p => ({ p, ...projectOnPlan(d.plan, p) }));
+  const inside = x => x.dist <= Math.max(150, 1.5 * (x.p.acc || 20));
+  const on = pr.filter(inside);
+  const noisy = isNoisy(recent);
+  if (on.length / pr.length >= 0.6) {
+    // avance = mediana de los últimos puntos sobre la ruta (resiste saltos) y nunca retrocede por ruido
+    let prog = median(on.slice(-5).map(x => x.along));
+    if (d.planProg != null && prog < d.planProg && d.planProg - prog < 1500) prog = d.planProg;
+    d.planProg = prog;
+    d.progHist = (d.progHist || []).filter(h => h.t > lastT - 15 * 60000);
+    if (!d.progHist.length || d.progHist[d.progHist.length - 1].t !== lastT) d.progHist.push({ t: lastT, prog });
+    const pa = pointAt(d.plan, prog);
+    // velocidad: avance entre el inicio y el final de los últimos 10 min (medianas, para resistir el ruido)
+    let v = null;
+    if (on.length >= 6) {
+      const n = Math.min(3, Math.floor(on.length / 2)), A = on.slice(0, n), B = on.slice(-n);
+      const dt = (median(B.map(x => x.p.t)) - median(A.map(x => x.p.t))) / 1000;
+      if (dt >= 120) v = Math.max(0, (median(B.map(x => x.along)) - median(A.map(x => x.along))) / dt);
+    }
+    d.planState = { on: true, prog, pct: prog / d.plan.total, ll: pa.ll, heading: pa.heading, i: pa.i, noisy, t: lastT, v };
+    d.offSince = null;
+  } else {
+    let since = lastT;
+    for (let k = pr.length - 1; k >= 0 && !inside(pr[k]); k--) since = pr[k].p.t;
+    d.offSince = since;
+    d.planState = { on: false, dist: median(pr.map(x => x.dist)), since, noisy, t: lastT };
+    // Si lleva más de 10 min por otro camino, el conductor eligió otra ruta: se recalcula desde ahí
+    if (lastT - since > 10 * 60000) { d.planOrigin = recent[recent.length - 1]; d.plan = null; d.planTriedKey = null; }
+  }
+}
+// Velocidad estimada con el avance sobre la ruta (cuando el celular no informa velocidad)
+function estSpeed(d) {
+  if (d.planState && d.planState.on && d.planState.v != null) return d.planState.v;
+  const h = d.progHist || [];
+  if (h.length < 2) return null;
+  const last = h[h.length - 1];
+  const first = h.find(x => last.t - x.t <= 10 * 60000);
+  if (!first || last.t - first.t < 120000) return null;
+  return Math.max(0, (last.prog - first.prog) / ((last.t - first.t) / 1000));
+}
+function speedText(d, off) {
+  if (!d.last || off) return null;
+  if (d.last.spd != null) return `${Math.round(d.last.spd * 3.6)} km/h`;
+  const v = estSpeed(d);
+  return v != null ? `~${Math.round(v * 3.6)} km/h` : null;
+}
+
 // ---------- Destino y hora de llegada ----------
 async function updateEtas() {
   for (const d of Object.values(devices)) {
-    if (!dest || !d.last) { d.eta = null; d.arrived = false; continue; }
+    if (!dest || !d.last) { d.eta = null; d.arrived = false; d.planState = null; continue; }
     const straight = haversine(d.last, dest);
     if (straight < 300) { if (!d.arrived) { d.arrived = true; d.arrivedAt = d.last.t; notify(`${d.last.name || d.id} llegó al destino`, dest.label || ""); } continue; }
     d.arrived = false;
+    await ensurePlan(d);
+    computePlanState(d);
+    if (d.planState && d.planState.on) {
+      // Distancia y hora de llegada según la ruta prevista: estables aunque los puntos salten
+      const rem = d.plan.total - d.planState.prog;
+      d.eta = { dist: rem, dur: d.plan.dur * (rem / d.plan.total) * 1.25, geo: [d.planState.ll, ...d.plan.c.slice(d.planState.i + 1)], onPlan: true };
+      continue;
+    }
     if (d.etaT === d.last.t && d.etaDest === dest.lat + "," + dest.lng) continue;
     if (d.etaAt && Date.now() - d.etaAt < 60000) continue;
     d.etaAt = Date.now(); d.etaT = d.last.t; d.etaDest = dest.lat + "," + dest.lng;
@@ -1055,7 +1192,8 @@ async function updateEtas() {
       d.eta = { dist: straight * 1.3, dur: (straight * 1.3) / (45 / 3.6), approx: true, geo: null };
     }
   }
-  renderDevices(); drawRoute();
+  for (const d of Object.values(devices)) if (d.marker && d.last) animateTruck(d, truckPos(d), headingOf(d));
+  renderDevices(); drawRoute(); checkAlerts();
 }
 function drawRoute() {
   const d = devices[selected];
@@ -1071,7 +1209,7 @@ async function setDestination(dst) {
   picking = false; $("pickHint").classList.add("hidden"); $("destResults").replaceChildren();
   dest = dst;
   try { await fetch(`${base()}/destination.json`, { method: dst ? "PUT" : "DELETE", body: dst ? JSON.stringify(dst) : undefined }); } catch { toast("No se pudo guardar el destino"); }
-  for (const d of Object.values(devices)) { d.etaAt = 0; d.etaT = null; d.eta = null; d.arrived = false; }
+  for (const d of Object.values(devices)) { d.etaAt = 0; d.etaT = null; d.eta = null; d.arrived = false; d.plan = null; d.planState = null; d.planOrigin = null; d.planTriedKey = null; d.planProg = null; }
   logAction("🏁", dst ? `Destino fijado: ${dst.label}` : "Se quitó el destino");
   renderDest(); drawAll(); updateEtas(); checkAlerts(); renderLog();
   if (dst) map.setView([dst.lat, dst.lng], Math.max(map.getZoom(), 12));
