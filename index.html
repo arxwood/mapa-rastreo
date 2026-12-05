@@ -492,10 +492,16 @@ async function loadAll(full) {
 
 // ---------- Limpieza del recorrido ----------
 // Quita lecturas imprecisas, saltos imposibles y puntos repetidos estando quieto.
+function accLimit(pts) {
+  const accs = pts.map(p => p.acc).filter(a => a != null);
+  const m = median(accs) ?? 10;
+  return m > 50 ? Math.max(200, m * 2) : 75;
+}
+const usable = pts => { const lim = accLimit(pts); return pts.filter(p => p.acc == null || p.acc <= lim); };
 function cleanPoints(pts) {
-  const out = [];
+  const out = [], lim = accLimit(pts);
   for (const p of pts) {
-    if (p.acc != null && p.acc > 75) continue;
+    if (p.acc != null && p.acc > lim) continue;
     const prev = out[out.length - 1];
     if (prev) {
       const d = haversine(prev, p), dt = Math.max(1, (p.t - prev.t) / 1000);
@@ -542,7 +548,61 @@ async function osrmRoute(chunk) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// ¿Este tramo viene de ubicación por antenas/Wi-Fi o con mala precisión?
+function isNoisy(chunk) {
+  const accs = chunk.map(p => p.acc ?? 10);
+  const net = chunk.filter(p => p.src === "network").length;
+  return (median(accs) ?? 0) > 35 || net > chunk.length * 0.5;
+}
+// Limpia datos ruidosos: mediana móvil (quita el "temblor"), adelgaza puntos muy juntos
+// y elimina idas y vueltas (zigzag) que son error de la ubicación, no movimiento real.
+function denoise(pts) {
+  if (pts.length < 3) return pts.slice();
+  const W = 2;
+  const sm = pts.map((p, i) => {
+    const w = pts.slice(Math.max(0, i - W), i + W + 1);
+    return { ...p, lat: median(w.map(q => q.lat)), lng: median(w.map(q => q.lng)) };
+  });
+  const th = [sm[0]];
+  for (let i = 1; i < sm.length; i++) if (haversine(th[th.length - 1], sm[i]) >= 40) th.push(sm[i]);
+  const lastP = sm[sm.length - 1];
+  if (th[th.length - 1] !== lastP) { if (th.length > 1 && haversine(th[th.length - 1], lastP) < 40) th[th.length - 1] = lastP; else th.push(lastP); }
+  for (let guard = 0, changed = true; changed && guard < 500; guard++) {
+    changed = false;
+    for (let i = 1; i < th.length - 1; i++) {
+      const a = th[i - 1], b = th[i], c = th[i + 1];
+      const turn = Math.abs(((bearing(b, c) - bearing(a, b) + 540) % 360) - 180);
+      if (turn > 140 && haversine(a, b) < 350 && haversine(b, c) < 350) { th.splice(i, 1); changed = true; break; }
+    }
+  }
+  return th;
+}
+const OSRM_MATCH = "https://router.project-osrm.org/match/v1/driving/";
+async function osrmMatch(chunk) {
+  const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
+  const rad = chunk.map(p => Math.round(Math.min(120, Math.max(25, p.acc ?? 50)))).join(";");
+  let prevS = -1;
+  const ts = chunk.map(p => { let x = Math.round(p.t / 1000); if (x <= prevS) x = prevS + 1; prevS = x; return x; }).join(";");
+  const r = await fetch(`${OSRM_MATCH}${coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${rad}&timestamps=${ts}`);
+  const j = await r.json();
+  if (j.code !== "Ok" || !j.matchings || !j.matchings.length) return null;
+  const geo = j.matchings.flatMap(m => m.geometry.coordinates.map(([x, y]) => [y, x]));
+  const length = j.matchings.reduce((s, m) => s + (m.distance || 0), 0);
+  const secs = Math.max(1, (chunk[chunk.length - 1].t - chunk[0].t) / 1000);
+  const matched = (j.tracepoints || []).filter(Boolean).length;
+  if (geo.length < 2 || length / secs > 33) return null;   // recorrido imposible en ese tiempo
+  return { coords: geo, ok: Math.max(0, matched - 1), legs: chunk.length - 1, end: geo[geo.length - 1] };
+}
+
 async function snapChunk(chunk) {
+  if (isNoisy(chunk)) {
+    const dn = denoise(chunk);
+    if (dn.length >= 2) {
+      try { const m = await osrmMatch(dn); if (m) return m; } catch {}
+      await sleep(350);
+      chunk = dn;   // si el emparejamiento falla, se intenta con rutas entre los puntos ya limpios
+    }
+  }
   // En ciudad, un punto con ±50 m puede caer en la calle paralela y la ruta "da la vuelta a la manzana".
   // Por eso solo se usan como guía los puntos precisos (si hay suficientes).
   const precise = chunk.filter(p => (p.acc ?? 10) <= 35);
@@ -578,14 +638,14 @@ async function snapChunk(chunk) {
     }
     out.push([b.lat, b.lng]);
   });
-  return { coords: out, ok, legs: res.legs.length };
+  return { coords: out, ok, legs: res.legs.length, end: out[out.length - 1] };
 }
 
 async function snapDevice(d) {
   const pts = d.clean || [];
   if (pts.length < 2) { d.snapped = null; return; }
   const CH = 40, parts = [];
-  let okLegs = 0, totalLegs = 0;
+  let okLegs = 0, totalLegs = 0, lastRes = null;
   for (let i = 0; i < pts.length - 1; i += CH - 1) {
     const chunk = pts.slice(i, i + CH);
     if (chunk.length < 2) break;
@@ -599,8 +659,12 @@ async function snapDevice(d) {
     }
     okLegs += res.ok; totalLegs += res.legs;
     parts.push(...res.coords);
+    lastRes = res;
   }
   d.snapped = parts;
+  // Posición del camión sobre la vía (útil cuando la ubicación es por antenas y cae fuera de la calle)
+  d.snapEnd = lastRes && lastRes.end && lastRes.ok ? { t: pts[pts.length - 1].t, ll: lastRes.end } : null;
+  if (d.marker && d.last) animateTruck(d, truckPos(d), headingOf(d));
   d.snapInfo = { ok: okLegs, total: totalLegs };
   if (snapOn && d.line) d.line.setLatLngs(parts);
   renderSnapStatus();
@@ -630,7 +694,7 @@ function drawAll() {
     if (!d.line) d.line = L.polyline([], { color: d.color, weight: 4, opacity: .75 }).addTo(map);
     d.line.setLatLngs(latlngs);
     if (d.last) {
-      const ll = [d.last.lat, d.last.lng];
+      const ll = truckPos(d);
       const hd = headingOf(d);
       if (!d.marker) {
         d.marker = L.marker(ll, { icon: truckIcon(), zIndexOffset: 500 }).addTo(map);
@@ -676,10 +740,22 @@ function bearing(a, b) {
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
 // Dirección de avance: desde un punto anterior a más de 20 m hasta el último
+function truckPos(d) {
+  if (snapOn && d.snapEnd && d.last && d.snapEnd.t === d.last.t) return d.snapEnd.ll;
+  return [d.last.lat, d.last.lng];
+}
 function headingOf(d) {
   const pts = d.clean || [];
   const last = d.last;
   if (!last) return d.heading || 0;
+  // Con recorrido ajustado, la dirección sale de la vía (mucho más estable que los puntos crudos)
+  if (snapOn && d.snapped && d.snapEnd && d.snapEnd.t === last.t) {
+    const g = d.snapped, e = { lat: g[g.length - 1][0], lng: g[g.length - 1][1] };
+    for (let i = g.length - 2; i >= 0; i--) {
+      const q = { lat: g[i][0], lng: g[i][1] };
+      if (haversine(q, e) > 20) { d.heading = bearing(q, e); return d.heading; }
+    }
+  }
   for (let i = pts.length - 1; i >= 0; i--) {
     if (haversine(pts[i], last) > 20) { d.heading = bearing(pts[i], last); break; }
   }
@@ -766,7 +842,7 @@ function renderQuality() {
 function renderSummary() {
   renderQuality();
   const d = devices[selected];
-  const pts = d ? (d.pts || []).filter(p => p.acc == null || p.acc <= 75) : [];
+  const pts = d ? usable(d.pts || []) : [];
   $("sumTitle").textContent = d ? `Resumen del viaje · ${(d.last && d.last.name) || d.id}` : "Resumen del viaje";
   if (pts.length < 2) { $("sumBody").replaceChildren(el("span", { class: "muted", textContent: "Aún no hay suficiente recorrido en este periodo." })); return; }
   const gapLimit = Math.max(5 * 60000, 3 * (pts[0].int || 30) * 1000);
@@ -781,6 +857,8 @@ function renderSummary() {
   }
   // Velocidad máxima: la que mide el GPS (más confiable); si no la envía, la estimada entre puntos
   const reported = pts.filter(p => p.spd != null && p.spd >= 0 && p.spd < 40).map(p => p.spd);
+  // Sin velocidad del GPS y con ubicación por antenas, la estimada entre puntos no es confiable
+  const vmaxKnown = reported.length > 0 || !isNoisy(pts);
   vmax = reported.length ? Math.max(...reported) : segMax;
   // Distancia: la del recorrido ajustado a la carretera si está disponible (más exacta en curvas)
   let dist = 0;
@@ -798,8 +876,8 @@ function renderSummary() {
       tile(dur(moving), "En movimiento"),
       tile(dur(stopped), `Detenido (${stops} parada${stops === 1 ? "" : "s"})`),
       tile(`${Math.round(vavg * 3.6)} km/h`, "Vel. promedio"),
-      tile(`${Math.round(vmax * 3.6)} km/h`, "Vel. máxima")),
-    noData > 0 ? el("div", { class: "muted", style: "margin-top:6px", textContent: `Sin datos: ${dur(noData)} (celular apagado o app detenida).` }) : null,
+      vmaxKnown ? tile(`${Math.round(vmax * 3.6)} km/h`, "Vel. máxima") : tile("—", "Vel. máxima (sin dato del GPS)")),
+    noData > 0 ? el("div", { class: "muted", style: "margin-top:6px", textContent: `Sin datos: ${dur(noData)} (celular apagado o app detenida).` }) : "",
     el("div", { class: "muted", style: "margin-top:6px", textContent: `Periodo: ${dayTime(pts[0].t)} – ${dayTime(pts[pts.length - 1].t)}` }));
 }
 
@@ -1077,7 +1155,7 @@ function dur(ms) {
 }
 function deviceEvents(d) {
   const ev = [], name = (d.last && d.last.name) || d.id;
-  const pts = d.pts.filter(p => p.acc == null || p.acc <= 75);
+  const pts = usable(d.pts);
   const add = (t, icon, text, p, kind) => ev.push({ t, icon, text, dev: d.id, name, color: d.color, lat: p && p.lat, lng: p && p.lng, kind });
   if (!pts.length) return ev;
   add(pts[0].t, "🟢", "Primer registro del periodo", pts[0], "start");
