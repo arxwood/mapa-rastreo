@@ -314,6 +314,8 @@ function el(tag, props = {}, ...kids) {
   for (const k of kids) if (k != null) e.append(k);
   return e;
 }
+// Texto como nodo DOM: Leaflet interpretaría un string como HTML (nombres de dispositivo = entrada del usuario)
+const textNode = s => el("span", { textContent: String(s) });
 function ago(t) {
   const m = Math.round((Date.now() - t) / 60000);
   if (m < 1) return "hace segundos";
@@ -376,7 +378,7 @@ $("saveSetup").onclick = async () => {
 };
 
 // ================= Enviar desde el navegador =================
-let watchId = null, lastSent = 0, lastPos = null, wakeLock = null, sentCount = 0, sendTimer = null, flushing = false;
+let watchId = null, lastSent = 0, lastPos = null, lastPosFresh = false, wakeLock = null, sentCount = 0, sendTimer = null, flushing = false;
 let queue = []; try { queue = JSON.parse(store.get("gps_queue", "[]")); } catch { queue = []; }
 $("sendName").value = store.get("gps_name", "");
 const saveQueue = () => store.set("gps_queue", JSON.stringify(queue.slice(-5000)));
@@ -424,10 +426,11 @@ $("startBtn").onclick = () => {
   if (location.protocol !== "https:" && location.hostname !== "localhost") return $("trackStats").textContent = "El GPS solo funciona por https://";
   $("trackStats").textContent = "Esperando señal GPS… (acepta el permiso de ubicación)";
   watchId = navigator.geolocation.watchPosition(
-    p => { lastPos = p; if (Date.now() - lastSent >= cfg().interval * 1000) sendPosition(p); },
+    p => { lastPos = p; lastPosFresh = true; if (Date.now() - lastSent >= cfg().interval * 1000) { lastPosFresh = false; sendPosition(p); } },
     err => { $("trackStats").textContent = "Error de GPS: " + err.message; },
     { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
-  sendTimer = setInterval(() => { if (lastPos && Date.now() - lastSent >= cfg().interval * 1000) sendPosition(lastPos); }, 5000);
+  // Solo reenvía si llegó una posición nueva (no repite la última como si fuera nueva)
+  sendTimer = setInterval(() => { if (lastPos && lastPosFresh && Date.now() - lastSent >= cfg().interval * 1000) { lastPosFresh = false; sendPosition(lastPos); } }, 5000);
   keepAwake();
   $("startBtn").classList.add("hidden"); $("stopBtn").classList.remove("hidden"); $("trackDot").classList.add("on");
 };
@@ -722,7 +725,7 @@ function drawAll() {
       if (!d.marker) {
         d.marker = L.marker(ll, { icon: truckIcon(), zIndexOffset: 500 }).addTo(map);
         d.marker.on("click", () => select(d.id));
-        d.marker.bindTooltip(d.last.name || d.id, { direction: "top", offset: [0, -18] });
+        d.marker.bindTooltip(textNode(d.last.name || d.id), { direction: "top", offset: [0, -18] });
         d.shownHeading = hd;
       }
       styleTruck(d);
@@ -732,7 +735,7 @@ function drawAll() {
         if (!d.accCircle) d.accCircle = L.circle([d.last.lat, d.last.lng], { radius: d.last.acc, color: "#475569", weight: 1.5, opacity: .7, dashArray: "4 4", fillColor: "#64748b", fillOpacity: .12, interactive: false }).addTo(map);
         d.accCircle.setLatLng([d.last.lat, d.last.lng]).setRadius(d.last.acc);
       } else if (d.accCircle) { d.accCircle.remove(); d.accCircle = null; }
-      d.marker.setTooltipContent(d.last.name || d.id);
+      d.marker.setTooltipContent(textNode(d.last.name || d.id));
       bounds.push(ll, ...latlngs);
     }
   }
@@ -741,7 +744,7 @@ function drawAll() {
     L.circleMarker([p.lat, p.lng], { radius: 3, color: d.color, weight: 1, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(rawLayer);
   if (dest) {
     if (!destMarker) destMarker = L.marker([dest.lat, dest.lng], { title: "Destino", icon: L.divIcon({ className: "", html: '<div style="font-size:30px;line-height:30px">🏁</div>', iconSize: [30, 30], iconAnchor: [6, 28] }) }).addTo(map);
-    destMarker.setLatLng([dest.lat, dest.lng]).bindTooltip("🏁 " + (dest.label || "Destino"));
+    destMarker.setLatLng([dest.lat, dest.lng]).bindTooltip(textNode("🏁 " + (dest.label || "Destino")));
     bounds.push([dest.lat, dest.lng]);
   } else if (destMarker) { destMarker.remove(); destMarker = null; }
 
