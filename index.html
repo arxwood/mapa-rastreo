@@ -2,112 +2,145 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2563eb">
 <title>Rastreador GPS</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
-  :root { --bg:#f3f4f6; --card:#fff; --text:#111827; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; --border:#e5e7eb; --soft:#eef2ff; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b22; --text:#eef0f3; --muted:#9aa1ad; --border:#2a2f3a; --soft:#1e2433; } }
+  :root {
+    --bg:#f4f6fb; --card:#ffffff; --text:#0f172a; --muted:#64748b; --line:#e2e8f0;
+    --accent:#2563eb; --accent-soft:#e8efff;
+    --ok:#15803d; --ok-soft:#dcfce7; --bad:#b91c1c; --bad-soft:#fee2e2; --warn:#b45309;
+    --radius:16px; --head:60px;
+    --shadow:0 1px 2px rgba(15,23,42,.06), 0 6px 18px rgba(15,23,42,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0b1020; --card:#131a2e; --text:#e6ebf5; --muted:#8b97ad; --line:#26324d;
+      --accent:#5b8cff; --accent-soft:#1b2a4f; --ok:#4ade80; --ok-soft:#10301f; --bad:#f87171; --bad-soft:#3a1717; --warn:#fbbf24;
+      --shadow:0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35); }
+  }
   * { box-sizing:border-box; }
   html, body { margin:0; height:100%; }
-  body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:15px; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:15px; -webkit-font-smoothing:antialiased; }
   button, input, select { font:inherit; color:inherit; }
-  button { padding:9px 14px; border-radius:10px; border:1px solid var(--border); background:var(--card); cursor:pointer; }
-  button:hover { filter:brightness(.97); }
+  button { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card); cursor:pointer; transition:border-color .15s, filter .15s; }
+  button:hover { border-color:var(--accent); }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.primary:hover { filter:brightness(1.06); }
   button.danger { color:var(--bad); }
-  button.small { padding:5px 10px; font-size:13px; border-radius:8px; }
-  input, select { width:100%; padding:10px; border-radius:10px; border:1px solid var(--border); background:var(--bg); }
+  button.small { padding:6px 11px; font-size:13px; border-radius:9px; }
+  input, select { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
   .hidden { display:none !important; }
   .muted { color:var(--muted); font-size:13px; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .grow { flex:1; min-width:0; }
+  .spacer { flex:1; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; }
+  .dot.on { background:var(--ok); animation:pulse 1.5s infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 
 <style>
-  header { height:56px; display:flex; align-items:center; justify-content:space-between; padding:0 14px; background:var(--card); border-bottom:1px solid var(--border); position:sticky; top:0; z-index:1000; }
-  header h1 { font-size:17px; margin:0; white-space:nowrap; }
-  .tabs { display:flex; gap:4px; }
-  .tabs button { border:none; background:none; padding:8px 12px; border-radius:8px; color:var(--muted); }
-  .tabs button.active { background:var(--soft); color:var(--accent); font-weight:600; }
+  header { height:var(--head); display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1000; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:16px; white-space:nowrap; }
+  .logo { width:32px; height:32px; border-radius:10px; background:linear-gradient(135deg,#2563eb,#7c3aed); display:grid; place-items:center; color:#fff; font-size:16px; }
+  .pill { display:inline-flex; align-items:center; gap:6px; font-size:13px; padding:5px 11px; border-radius:99px; background:var(--bg); color:var(--muted); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .pill.live { background:var(--ok-soft); color:var(--ok); }
+  .pill.off { background:var(--bad-soft); color:var(--bad); }
+  .tabs { display:flex; gap:4px; background:var(--bg); padding:4px; border-radius:12px; }
+  .tabs button { border:none; background:none; padding:7px 13px; border-radius:9px; color:var(--muted); }
+  .tabs button:hover { border-color:transparent; color:var(--text); }
+  .tabs button.active { background:var(--card); color:var(--accent); font-weight:600; box-shadow:var(--shadow); }
 </style>
 <header>
-  <h1>📍 Rastreador</h1>
+  <div class="brand"><span class="logo">📍</span><span class="txt">Rastreador</span></div>
+  <span id="connPill" class="pill hide-sm">Cargando…</span>
+  <div class="spacer"></div>
   <nav class="tabs">
     <button data-view="viewer">Mapa</button>
     <button data-view="track">Enviar</button>
-    <button data-view="setup">⚙️</button>
+    <button data-view="setup" title="Configuración" aria-label="Configuración">⚙️</button>
   </nav>
 </header>
 
 <!-- ================= MAPA ================= -->
 <style>
-  #viewer { display:grid; grid-template-columns:360px 1fr; height:calc(100vh - 56px); }
-  #panel { overflow-y:auto; padding:12px; border-right:1px solid var(--border); }
-  #mapWrap { position:relative; }
+  #viewer { position:absolute; top:var(--head); left:0; right:0; bottom:0; display:grid; grid-template-columns:390px 1fr; }
+  #panel { overflow-y:auto; padding:14px; background:var(--bg); border-right:1px solid var(--line); }
+  #mapWrap { position:relative; min-width:0; }
   #map { position:absolute; inset:0; }
   #sheetHandle { display:none; }
-  @media (max-width:800px) {
-    #viewer { display:block; position:fixed; top:56px; left:0; right:0; bottom:0; height:auto; }
-    #mapWrap { position:absolute; inset:0; }
-    #panel { position:fixed; left:0; right:0; bottom:0; z-index:1100; height:var(--sheet, 200px); max-height:calc(100vh - 70px);
-      background:var(--bg); border-right:none; border-radius:18px 18px 0 0; box-shadow:0 -6px 24px rgba(0,0,0,.25);
-      padding:0 12px 16px; overflow-y:auto; overscroll-behavior:contain; transition:height .28s cubic-bezier(.2,.8,.2,1); }
-    #panel.dragging { transition:none; }
-    #sheetHandle { display:block; position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 0 10px; margin:0 -12px 6px; touch-action:none; cursor:grab; user-select:none; }
-    #sheetHandle .bar { width:44px; height:5px; border-radius:3px; background:var(--muted); opacity:.55; margin:0 auto 8px; }
-    #sheetPeek { font-size:14px; text-align:center; padding:0 14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    #sheetPeek b { font-weight:600; }
-  }
   .truck { width:38px; height:38px; transition:filter .2s; filter:drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
   .truck.sel { filter:drop-shadow(0 0 6px var(--c)) drop-shadow(0 2px 3px rgba(0,0,0,.5)); }
   .truck svg { display:block; width:38px; height:38px; }
-  .stats3 { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
-  .stat { background:var(--bg); border-radius:10px; padding:8px; }
-  .stat .v { font-size:18px; font-weight:700; font-variant-numeric:tabular-nums; }
-  .stat .l { font-size:11px; color:var(--muted); margin-top:2px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:12px; margin-bottom:12px; }
-  .card h3 { margin:0 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
-  .alert { border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:14px; border:1px solid; }
-  .alert.bad { background:#fef2f2; border-color:#fecaca; color:#991b1b; }
-  .alert.good { background:#f0fdf4; border-color:#bbf7d0; color:#166534; }
-  @media (prefers-color-scheme: dark) { .alert.bad { background:#2a1414; border-color:#5b1f1f; color:#fca5a5; } .alert.good { background:#10241a; border-color:#1f5137; color:#86efac; } }
-  .dev { border:1px solid var(--border); border-radius:12px; padding:10px; margin-bottom:8px; cursor:pointer; }
-  .dev.sel { border-color:var(--accent); box-shadow:0 0 0 2px var(--soft); }
-  .dev .name { font-weight:600; display:flex; align-items:center; gap:8px; }
+  .stats3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .stat { background:var(--bg); border-radius:12px; padding:10px 6px; text-align:center; }
+  .stat .v { font-size:17px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .stat .l { font-size:11px; color:var(--muted); margin-top:3px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:14px; margin-bottom:12px; box-shadow:var(--shadow); }
+  .card h3 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:700; }
+  .alert { border-radius:12px; padding:10px 12px; margin-bottom:10px; font-size:14px; line-height:1.45; }
+  .alert.bad { background:var(--bad-soft); color:var(--bad); }
+  .alert.good { background:var(--ok-soft); color:var(--ok); }
+  .dev { border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:8px; cursor:pointer; background:var(--card); transition:border-color .15s, box-shadow .15s; }
+  .dev:hover { border-color:var(--accent); }
+  .dev.sel { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+  .dev .name { font-weight:650; display:flex; align-items:center; gap:8px; font-size:15px; }
   .swatch { width:12px; height:12px; border-radius:50%; flex:none; }
-  .badge { font-size:12px; padding:2px 8px; border-radius:99px; margin-left:auto; font-weight:500; }
-  .badge.on { background:#dcfce7; color:#166534; } .badge.off { background:#fee2e2; color:#991b1b; }
-  .dev .meta { font-size:13px; color:var(--muted); margin-top:4px; line-height:1.5; }
+  .badge { font-size:11.5px; padding:3px 9px; border-radius:99px; margin-left:auto; font-weight:600; white-space:nowrap; }
+  .badge.on { background:var(--ok-soft); color:var(--ok); }
+  .badge.off { background:var(--bad-soft); color:var(--bad); }
+  .dev .meta { font-size:13px; color:var(--muted); margin-top:5px; line-height:1.5; }
   .dev .eta { font-size:14px; margin-top:6px; }
-  .dev .actions { margin-top:8px; display:none; gap:6px; flex-wrap:wrap; }
+  .dev .actions { margin-top:10px; display:none; gap:6px; flex-wrap:wrap; }
   .dev.sel .actions { display:flex; }
   .results button { display:block; width:100%; text-align:left; margin-top:6px; font-size:13px; }
-  #replayInfo { font-size:13px; margin-top:6px; min-height:2.4em; }
-  input[type=range] { padding:0; }
-  .checkRow { display:flex; align-items:center; gap:8px; margin:10px 0 0; font-size:14px; color:var(--text); cursor:pointer; }
-  .checkRow input { width:auto; }
-  a.btn { display:inline-block; padding:5px 10px; font-size:13px; border:1px solid var(--border); border-radius:8px; color:inherit; text-decoration:none; background:var(--card); }
-  .ev { display:flex; gap:8px; padding:8px 2px; border-bottom:1px solid var(--border); font-size:13px; cursor:pointer; line-height:1.4; }
+  #replayInfo { font-size:13px; margin-top:8px; min-height:2.4em; }
+  input[type=range] { padding:0; accent-color:var(--accent); }
+  .checkRow { display:flex; align-items:center; gap:8px; margin:10px 0 0; font-size:14px; cursor:pointer; }
+  .checkRow input { width:auto; accent-color:var(--accent); }
+  a.btn { display:inline-block; padding:6px 11px; font-size:13px; border:1px solid var(--line); border-radius:9px; color:inherit; text-decoration:none; background:var(--card); }
+  .ev { display:flex; gap:8px; padding:9px 2px; border-bottom:1px solid var(--line); font-size:13px; cursor:pointer; line-height:1.4; }
   .ev:last-child { border-bottom:none; }
-  .ev:hover { background:var(--soft); }
-  .ev .when { color:var(--muted); min-width:74px; flex:none; font-variant-numeric:tabular-nums; }
+  .ev:hover { background:var(--accent-soft); }
+  .ev .when { color:var(--muted); min-width:52px; flex:none; font-variant-numeric:tabular-nums; }
   .ev .ic { flex:none; width:20px; text-align:center; }
   .ev .who { font-weight:600; }
-  .evDay { font-size:12px; font-weight:600; color:var(--muted); margin:10px 0 2px; }
-  .prog { height:6px; background:var(--border); border-radius:3px; margin-top:6px; overflow:hidden; }
+  .evDay { font-size:12px; font-weight:700; color:var(--muted); margin:12px 0 2px; }
+  .prog { height:6px; background:var(--line); border-radius:3px; margin-top:6px; overflow:hidden; }
   .prog i { display:block; height:100%; border-radius:3px; }
   .planTag { font-size:13px; margin-top:4px; }
-  .legend { background:rgba(255,255,255,.95); color:#111827; padding:8px 10px; border-radius:10px; font-size:12px; line-height:1.9; box-shadow:0 1px 6px rgba(0,0,0,.25); }
+  .legend { background:rgba(255,255,255,.96); color:#111827; padding:8px 10px; border-radius:12px; font-size:12px; line-height:1.9; box-shadow:0 2px 10px rgba(0,0,0,.2); }
   .legend .lg { display:inline-block; width:26px; height:0; vertical-align:middle; margin-right:8px; }
   .legend .lg.solid { border-top:5px solid #7c3aed; box-shadow:0 0 0 2px #fff; }
   .legend .lg.dash { border-top:4px dotted #334155; }
   .legend .lg.zone { width:14px; height:14px; border-radius:50%; border:1.5px dashed #475569; background:rgba(100,116,139,.15); margin-left:6px; margin-right:14px; }
-  .mapHint { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 14px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); }
+  .mapHint { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:500; background:var(--accent); color:#fff; padding:8px 16px; border-radius:99px; font-size:14px; box-shadow:0 2px 10px rgba(0,0,0,.2); white-space:nowrap; }
+  .section-title { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .section-title h3 { margin:0; }
+
+  @media (max-width:800px) {
+    header { padding:0 12px; gap:8px; }
+    .brand .txt, .pill.hide-sm { display:none; }
+    .tabs button { padding:7px 10px; }
+    #viewer { display:block; }
+    #mapWrap { position:absolute; inset:0; }
+    #panel { position:fixed; left:0; right:0; bottom:0; z-index:1100; height:var(--sheet,210px); max-height:calc(100% - 24px);
+      border:none; border-radius:22px 22px 0 0; box-shadow:0 -8px 30px rgba(0,0,0,.22); padding:0 12px 18px;
+      overflow-y:auto; overscroll-behavior:contain; transition:height .28s cubic-bezier(.2,.8,.2,1); }
+    #panel.dragging { transition:none; }
+    #sheetHandle { display:block; position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 0 8px; margin:0 -12px 8px; touch-action:none; cursor:grab; user-select:none; border-radius:22px 22px 0 0; }
+    #sheetHandle .bar { width:44px; height:5px; border-radius:3px; background:var(--muted); opacity:.5; margin:0 auto 8px; }
+    #sheetPeek { font-size:14px; text-align:center; padding:0 14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    #sheetPeek b { font-weight:600; }
+    .stats3 { grid-template-columns:repeat(3,1fr); }
+    .legend { display:none; }   /* en el celular la leyenda tapa el camión */
+  }
 </style>
 <section id="viewer" class="hidden">
   <div id="panel">
@@ -115,12 +148,16 @@
     <div id="alerts"></div>
 
     <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <h3 style="margin:0">Dispositivos</h3>
+      <div class="section-title">
+        <h3>Dispositivos</h3>
         <button class="small primary" id="addDevBtn">＋ Agregar</button>
       </div>
       <div id="devList"><p class="muted">Cargando…</p></div>
-      <div class="row" style="margin-top:6px">
+    </div>
+
+    <div class="card">
+      <h3>Opciones</h3>
+      <div class="row">
         <select id="range" class="grow">
           <option value="3600000">Recorrido: última hora</option>
           <option value="21600000">Recorrido: últimas 6 h</option>
@@ -175,8 +212,8 @@
     </div>
 
     <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:6px">
-        <h3 style="margin:0">Registro de eventos</h3>
+      <div class="section-title">
+        <h3>Registro de eventos</h3>
         <div class="row">
           <select id="logFilter" style="width:auto;padding:5px 8px;font-size:13px">
             <option value="all">Todos</option><option value="sel">Solo el seleccionado</option>
@@ -196,18 +233,14 @@
 
 <!-- ================= ENVIAR (desde el navegador) ================= -->
 <style>
-  .page { max-width:560px; margin:0 auto; padding:16px; }
-  .big { width:100%; padding:15px; font-size:17px; margin-top:12px; }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; }
-  .dot.on { background:var(--ok); animation:pulse 1.5s infinite; }
-  @keyframes pulse { 50% { opacity:.3; } }
-  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
-  .stats div { padding:3px 0; font-size:14px; }
+  .page { max-width:560px; margin:0 auto; padding:18px 16px; }
+  .big { width:100%; padding:14px; font-size:16px; margin-top:12px; }
+  .stats div { padding:4px 0; font-size:14px; }
 </style>
 <section id="track" class="hidden">
   <div class="page">
     <div class="card">
-      <h2 style="margin:0 0 6px"><span id="trackDot" class="dot"></span>Enviar desde este navegador</h2>
+      <h2 style="margin:0 0 6px;font-size:18px"><span id="trackDot" class="dot"></span>Enviar desde este navegador</h2>
       <p class="muted">Úsalo en un iPhone u otro celular sin la app de Android. La página debe quedar <b>abierta y con la pantalla encendida</b>; para rastreo en segundo plano usa la app de Android.</p>
       <label for="sendName">Nombre de este dispositivo</label>
       <input id="sendName" placeholder="Ej: Carro de Ana">
@@ -222,7 +255,7 @@
 <section id="setup" class="hidden">
   <div class="page">
     <div class="card">
-      <h2 style="margin:0 0 6px">Configuración</h2>
+      <h2 style="margin:0 0 6px;font-size:18px">Configuración</h2>
       <p class="muted">Todos tus dispositivos usan la misma URL y la misma clave.</p>
       <label for="dbUrl">URL de Firebase Realtime Database</label>
       <input id="dbUrl" placeholder="https://mi-proyecto-default-rtdb.firebaseio.com">
@@ -241,15 +274,15 @@
 
 <!-- ================= MODAL AGREGAR DISPOSITIVO ================= -->
 <style>
-  .modalBg { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:2000; display:flex; align-items:center; justify-content:center; padding:16px; }
-  .modal { background:var(--card); border-radius:16px; max-width:520px; width:100%; max-height:90vh; overflow:auto; padding:18px; }
+  .modalBg { position:fixed; inset:0; background:rgba(2,6,23,.5); z-index:2000; display:flex; align-items:center; justify-content:center; padding:16px; backdrop-filter:blur(2px); }
+  .modal { background:var(--card); border-radius:18px; max-width:520px; width:100%; max-height:90vh; overflow:auto; padding:20px; box-shadow:var(--shadow); }
   .modal h2 { margin:0 0 4px; font-size:19px; }
-  .modal h4 { margin:16px 0 6px; }
+  .modal h4 { margin:18px 0 6px; }
   .copyRow { display:flex; gap:6px; margin-top:6px; }
   .copyRow input { font-family:ui-monospace,monospace; font-size:12px; padding:8px; }
   #qr { display:flex; justify-content:center; padding:10px; background:#fff; border-radius:12px; width:max-content; margin:8px auto; }
   .modal ol { padding-left:20px; margin:6px 0; font-size:14px; line-height:1.6; }
-  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:10px 16px; border-radius:10px; z-index:3000; font-size:14px; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#0f172a; color:#fff; padding:10px 18px; border-radius:12px; z-index:3000; font-size:14px; box-shadow:var(--shadow); max-width:90vw; text-align:center; }
 </style>
 <div id="addModal" class="modalBg hidden">
   <div class="modal">
@@ -353,6 +386,7 @@ function show(view) {
   ["viewer", "track", "setup"].forEach(v => $(v).classList.toggle("hidden", v !== view));
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   if (view === "viewer") startViewer(); else stopViewer();
+  $("connPill").classList.toggle("hidden", view !== "viewer");
 }
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => show(b.dataset.view));
 
@@ -475,6 +509,7 @@ async function loadAll(full) {
   catch { $("devList").replaceChildren(el("p", { class: "muted", textContent: "No se pudieron cargar los datos. Revisa la configuración o tu conexión." })); return; }
 
   for (const id of Object.keys(devices)) if (!ids.includes(id)) removeDeviceLayers(id);
+  for (const id of Object.keys(live)) if (!ids.includes(id)) closeLive(id);
   try { dest = await fb("destination.json"); } catch {}
 
   await Promise.all(ids.map(async id => {
@@ -491,11 +526,12 @@ async function loadAll(full) {
         if (d.keys.has(k) || typeof p?.lat !== "number") continue;
         d.keys.add(k); d.pts.push(p); if (p.t > d.maxT) d.maxT = p.t;
       }
-      d.pts = d.pts.filter(p => p.t >= since).sort((a, b) => a.t - b.t);
+      d.pts = uniqByT(d.pts.filter(p => p.t >= since)).sort((a, b) => a.t - b.t);
       d.clean = cleanPoints(d.pts);
     } catch {}
   }));
 
+  ids.forEach(openLive);   // tiempo real: un stream por dispositivo
   if (!selected || !devices[selected]) selected = Object.keys(devices).find(id => devices[id].last) || null;
   drawAll();
   snapAll();
@@ -1461,13 +1497,69 @@ $("logCsv").onclick = () => {
   document.body.append(a); a.click(); a.remove();
 };
 
+// ---------- Tiempo real (Firebase REST streaming con EventSource) ----------
+const live = {};          // id -> EventSource
+let pillTimer = null;
+const uniqByT = arr => [...new Map(arr.map(p => [p.t, p])).values()];
+function openLive(id) {
+  if (live[id] || !cfg().db || !cfg().key) return;
+  const es = new EventSource(`${base()}/devices/${enc(id)}/last.json`);
+  live[id] = es;
+  const on = patch => e => {
+    try {
+      const m = JSON.parse(e.data);
+      if (!m) return;
+      const data = m.path === "/" && !patch ? m.data : { ...(devices[id] && devices[id].last || {}), ...(m.data || {}) };
+      applyLive(id, data);
+    } catch {}
+  };
+  es.addEventListener("put", on(false));
+  es.addEventListener("patch", on(true));
+  es.onerror = () => {
+    // El navegador reintenta solo; si se cerró del todo, lo reabrimos despues
+    if (es.readyState === EventSource.CLOSED) { delete live[id]; setTimeout(() => { if (cfg().key) openLive(id); }, 5000); }
+  };
+}
+function closeLive(id) { if (live[id]) { live[id].close(); delete live[id]; } }
+function closeAllLive() { Object.keys(live).forEach(closeLive); }
+function applyLive(id, data) {
+  if (!data || typeof data.lat !== "number" || typeof data.lng !== "number") return;
+  const d = devices[id] || (devices[id] = { id, color: colorFor(id), keys: new Set(), pts: [], clean: [], maxT: 0 });
+  d.last = data;
+  if (typeof data.t === "number" && (!d.pts.length || d.pts[d.pts.length - 1].t < data.t)) {
+    d.pts.push(data); if (data.t > d.maxT) d.maxT = data.t;
+    d.pts = d.pts.filter(p => p.t >= Date.now() - Number($("range").value));
+    d.clean = cleanPoints(d.pts);
+  }
+  refreshLive(id);
+}
+function refreshLive(id) {
+  if (!devices[id]) return;
+  drawAll(); renderDevices(); checkAlerts(); updatePill();
+  if (id === selected) { renderSummary(); syncReplay(); }
+  updateEtas();
+}
+// Estado en la cabecera: "En vivo · hace 4 s" o "Sin señal"
+function updatePill() {
+  const p = $("connPill"); if (!p) return;
+  const d = devices[selected] || Object.values(devices).find(x => x.last);
+  if (!d || !d.last) { p.classList.remove("live", "off"); p.textContent = "Sin datos"; return; }
+  const off = isOffline(d);
+  const s = Math.max(0, Math.round((Date.now() - d.last.t) / 1000));
+  p.classList.toggle("off", off); p.classList.toggle("live", !off);
+  p.textContent = off ? `● Sin señal · ${ago(d.last.t)}` : `● En vivo · hace ${s < 60 ? s + " s" : ago(d.last.t).replace("hace ", "")}`;
+}
+
 // ---------- Ciclo del visor ----------
 function startViewer() {
   initMap(); setTimeout(() => map.invalidateSize(), 60);
   loadAll(true);
-  clearInterval(viewerTimer); viewerTimer = setInterval(() => loadAll(false), 15000);
+  // Posición en vivo por stream; el historial y la lista se refrescan cada minuto
+  clearInterval(viewerTimer); viewerTimer = setInterval(() => loadAll(false), 60000);
+  clearInterval(pillTimer); pillTimer = setInterval(updatePill, 1000);
 }
-function stopViewer() { clearInterval(viewerTimer); }
+function stopViewer() { clearInterval(viewerTimer); clearInterval(pillTimer); closeAllLive(); }
+window.addEventListener("resize", () => { if (map) setTimeout(() => map.invalidateSize(), 120); });
 $("range").onchange = () => { firstFit = true; stopReplay(); loadAll(true); };
 
 // ---------- Modal agregar dispositivo ----------
